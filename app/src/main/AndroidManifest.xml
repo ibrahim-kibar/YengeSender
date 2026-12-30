@@ -1,0 +1,53 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+  <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions"/>
+  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+  <uses-permission android:name="android.permission.USE_EXACT_ALARM"/>
+  <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32"/>
+  <queries>
+    <package android:name="org.kustom.wallpaper"/>
+    <package android:name="org.kustom.widget"/>
+    <package android:name="org.kustom.lockscreen"/>
+    <intent><action android:name="android.intent.action.MAIN"/></intent>
+  </queries>
+  <application android:label="Yenge Sender" android:icon="@drawable/ic" android:allowBackup="false">
+    <service android:name="com.itsaky.androidide.logsender.LogSenderService" tools:node="remove"/>
+    <activity android:name=".Main" android:exported="true" android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN"/>
+        <category android:name="android.intent.category.INFO"/>
+      </intent-filter>
+      <intent-filter>
+        <action android:name="android.intent.action.APPLICATION_PREFERENCES"/>
+        <category android:name="android.intent.category.DEFAULT"/>
+      </intent-filter>
+    </activity>
+    <activity-alias android:name=".Icon" android:targetActivity=".Main" android:exported="true" android:enabled="true"
+                    android:icon="@drawable/ic" android:label="Yenge Sender">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN"/>
+        <category android:name="android.intent.category.LAUNCHER"/>
+      </intent-filter>
+    </activity-alias>
+    <activity-alias android:name=".IconSubtle" android:targetActivity=".Main" android:exported="true" android:enabled="false"
+                    android:icon="@drawable/ic_subtle" android:label="Usage Sync">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN"/>
+        <category android:name="android.intent.category.LAUNCHER"/>
+      </intent-filter>
+    </activity-alias>
+    <service android:name=".IconTile" android:exported="true" android:icon="@drawable/ic" android:label="Yenge Sender"
+             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+      <intent-filter>
+        <action android:name="android.service.quicksettings.action.QS_TILE"/>
+      </intent-filter>
+    </service>
+    <provider android:name=".IconProvider" android:authorities="com.yenge.gonder.icons"
+              android:exported="true" android:grantUriPermissions="true"/>
+    <receiver android:name=".Send" android:exported="false">
+      <intent-filter>
+        <action android:name="android.intent.action.BOOT_COMPLETED"/>
+        <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+      </intent-filter>
+    </receiver>
+  </application>
+</manifest>

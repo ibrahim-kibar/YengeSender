@@ -1,0 +1,9 @@
+İŞ AXINI: zəngli saat və ya "İndi göndər" → Send.run bu günün istifadəsini oxuyur, hər tətbiqin vaxtını toplayır və KLWP ilə KWGT-yə dəyişənlər göndərir. İnternet və fayl yoxdur.
+
+AndroidManifest.xml: istifadə icazəsi (əl ilə açılır), yenidən başladıqdan sonra işə düşmə və dəqiq zəng; LogSenderService silinir. .Main ekran, .Icon gizlənə bilən nişan, .Send qəbuledicidir.
+
+Send.java: əvvəlcə 5 dəqiqə sonrakı zəngi qurur, 00:00-dan sayır və tətbiqləri vaxta görə sıralayır.
+
+Dəyişənlər: toplam, dk, yuzde, saat, ad1–6, sure1–6, dk1–6, paket1–6. KLWP: $br(yenge, toplam)$
+
+Main.java ekranı qurur, bələdçini göstərir, dili dəyişir və nişanı gizlədir. L.java dilləri saxlayır. gonder.p12 imza açarıdır.

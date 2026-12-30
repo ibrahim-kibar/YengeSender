@@ -1,0 +1,9 @@
+MTIRIRIKO: kengele au "Tuma sasa" → Send.run husoma matumizi ya leo, hujumlisha muda wa kila programu na kutuma vigezo kwa KLWP na KWGT. Hakuna intaneti wala faili.
+
+AndroidManifest.xml: ruhusa ya matumizi (iwashe mwenyewe), kuanza baada ya kuwasha upya na kengele sahihi; huondoa LogSenderService. .Main ni skrini, .Icon ni aikoni inayofichika, .Send ni kipokezi.
+
+Send.java: kwanza huweka kengele inayofuata (dakika 5), huhesabu kuanzia 00:00 na kupanga kwa muda.
+
+Vigezo: toplam, dk, yuzde, saat, ad1–6, sure1–6, dk1–6, paket1–6. KLWP: $br(yenge, toplam)$
+
+Main.java hujenga skrini, huonyesha mwongozo, hubadilisha lugha na kuficha aikoni. L.java ina lugha. gonder.p12 ni ufunguo wa sahihi.

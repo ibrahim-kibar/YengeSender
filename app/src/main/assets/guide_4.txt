@@ -1,0 +1,11 @@
+WERKING: alarm of "Nu verzenden" → Send.run leest het gebruik van vandaag, telt de tijd per app op en stuurt variabelen naar KLWP en KWGT. Geen internet, geen bestanden.
+
+AndroidManifest.xml: rechten voor gebruikstoegang (zelf inschakelen), starten na herstart en exacte alarmen; queries maakt app-namen zichtbaar; verwijdert de LogSenderService die crashes gaf. .Main is het scherm, .Icon het verbergbare pictogram, .Send de ontvanger.
+
+Send.java: plant eerst het volgende alarm (5 minuten, zonder de telefoon te wekken). Leest vanaf 6 uur voor middernacht en telt vanaf 00:00. De tijd loopt zolang een app vooraan staat. Het startscherm valt af, de rest wordt op tijd gesorteerd.
+
+Variabelen: toplam (totaal), dk (minuten), yuzde (% van 24 u), saat (verzendtijd), ad1–6 (namen), sure1–6, dk1–6, paket1–6. In KLWP: $br(yenge, toplam)$
+
+Main.java bouwt het scherm, verzendt bij openen, toont de gids, wisselt de taal en verbergt het pictogram. L.java bevat de talen.
+
+Overig: ic.xml is het pictogram, Gradle-bestanden bouwen de app, gonder.p12 is de ondertekeningssleutel (bewaren voor updates).

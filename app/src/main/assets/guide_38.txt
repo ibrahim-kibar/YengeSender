@@ -1,0 +1,11 @@
+FLYT: alarm eller «Send nå» → Send.run leser dagens bruk, summerer tiden per app og sender variabler til KLWP og KWGT. Ingen internett, ingen filer.
+
+AndroidManifest.xml: tilgang til bruksdata (slås på manuelt), oppstart etter omstart og nøyaktige alarmer; queries gjør appnavn synlige; fjerner LogSenderService som ga krasj. .Main er skjermen, .Icon ikonet som kan skjules, .Send mottakeren.
+
+Send.java: setter først neste alarm (5 minutter, uten å vekke telefonen). Leser fra 6 timer før midnatt og teller fra 00:00. Startskjermen fjernes, og det sorteres etter tid.
+
+Variabler: toplam, dk, yuzde, saat, ad1–6, sure1–6, dk1–6, paket1–6. KLWP: $br(yenge, toplam)$
+
+Main.java bygger skjermen, sender ved åpning, viser guiden, bytter språk og skjuler ikonet. L.java har språkene.
+
+Annet: ic.xml er ikonet, Gradle-filene bygger appen, gonder.p12 er signeringsnøkkelen (ta vare på den til oppdateringer).

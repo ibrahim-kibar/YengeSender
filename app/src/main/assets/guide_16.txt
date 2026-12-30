@@ -1,0 +1,11 @@
+流程：闹钟或“立即发送”→ Send.run 读取今天的使用事件，按应用累计时间，再把变量发给 KLWP 和 KWGT。不联网，不写文件。
+
+AndroidManifest.xml：使用情况访问（需手动开启）、开机后启动、精确闹钟权限；queries 用于读取应用名称；移除导致崩溃的 LogSenderService。.Main 是界面，.Icon 是可隐藏的图标，.Send 是接收器。
+
+Send.java：先设置下一次闹钟（5分钟后，不唤醒手机）。从零点前6小时开始读取，从 00:00 起计时。应用在前台时累计，去掉桌面后按时长排序。
+
+变量：toplam（总计）、dk（分钟）、yuzde（占24小时的百分比）、saat（发送时间）、ad1–6（名称）、sure1–6、dk1–6、paket1–6。KLWP 中写 $br(yenge, toplam)$
+
+Main.java 构建界面、打开时发送、显示指南、切换语言、隐藏图标。L.java 保存各语言文字。
+
+其他：ic.xml 是图标，Gradle 文件用于构建，gonder.p12 是签名密钥（保留以便更新）。

@@ -1,0 +1,9 @@
+TSARI: ƙararrawa ko "Aika yanzu" → Send.run na karanta amfanin yau, tana tara lokacin kowace manhaja, sannan ta aika wa KLWP da KWGT. Babu intanet ko fayil.
+
+AndroidManifest.xml: izinin amfani (ka kunna da kanka), farawa bayan sake kunna waya da ƙararrawa daidai; yana cire LogSenderService. .Main shi ne allo, .Icon alamar da ake iya ɓoyewa, .Send mai karɓa.
+
+Send.java: da farko tana saita ƙararrawa ta gaba (minti 5), tana ƙirga daga 00:00 kuma tana jerawa bisa lokaci.
+
+Masu canzawa: toplam, dk, yuzde, saat, ad1–6, sure1–6, dk1–6, paket1–6. KLWP: $br(yenge, toplam)$
+
+Main.java yana gina allo, yana nuna jagora, yana canza harshe kuma yana ɓoye alama. L.java na ɗauke da harsuna. gonder.p12 mabuɗin sa hannu ne.

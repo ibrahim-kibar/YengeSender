@@ -1,0 +1,71 @@
+NE İŞE YARAR?
+Bugünkü ekran süresini okur ve her 5 dakikada bir Kustom uygulamalarına yollar.
+İnternet kullanmaz. Yalnızca simge ve grafik PNG'lerini kendi özel klasöründe tutar.
+
+UYUMLU UYGULAMALAR
+KLWP • KWGT • KLCK (aynı formüller üçünde de çalışır)
+
+
+3 ADIMDA KURULUM
+
+1. "Kullanım iznini aç" düğmesine basıp rehberi takip et ve izni aç.
+2. Geri dönüp "Şimdi gönder" düğmesine bas.
+3. KLWP, KWGT veya KLCK içinde bir metin (veya resim) öğesine formülü yapıştır.
+
+
+GENEL FORMÜLLER
+
+$br(yenge, total)$       Toplam süre (örn: 2 sa 15 dk)
+$br(yenge, min)$         Toplam dakika (örn: 135)
+$br(yenge, hr)$          Saat kısmı (örn: 2)
+$br(yenge, rm)$          Kalan dakika (örn: 15)
+$br(yenge, pct)$         24 saatin yüzdesi (örn: 9)
+$br(yenge, apps)$        Bugün açılan uygulama sayısı
+$br(yenge, unlocks)$     Yaklaşık kilit açma sayısı
+$br(yenge, first)$       İlk kullanım saati (HH:mm)
+$br(yenge, last)$        Son kullanım saati (HH:mm)
+$br(yenge, time)$        Son gönderim saati (HH:mm)
+$br(yenge, date)$        Tarih (YYYY-AA-GG)
+$br(yenge, day)$         Gün adı
+
+1. UYGULAMA KISAYOLLARI
+$br(yenge, top)$         Adı
+$br(yenge, top_t)$       Süresi (örn: 54 dk)
+$br(yenge, top_pct)$     Payı (%)
+$br(yenge, top_pkg)$     Paket adı
+
+
+İLK 10 UYGULAMA (3 yerine 1–10 yaz)
+
+$br(yenge, 3app)$        3. uygulamanın adı
+$br(yenge, 3t)$          Süre (örn: 28 dk)
+$br(yenge, 3m)$          Dakika (örn: 28)
+$br(yenge, 3h)$          Saat kısmı
+$br(yenge, 3rm)$         Kalan dakika
+$br(yenge, 3pct)$        Toplam içindeki pay (%)
+$br(yenge, 3pkg)$        Paket adı
+
+
+PNG RESİM FORMÜLLERİ (Kustom > Resim > Bitmap)
+
+$br(yenge, 1png)$        1. uygulamanın PNG simgesi (96x96)
+$br(yenge, 3png)$        3. uygulamanın PNG simgesi (96x96)
+$br(yenge, chart)$       İlk 5 uygulama grafik kartı (640x300)
+
+
+SİMGE STİLİ
+
+Android 10+ uygulamaların simgesini tamamen gizlemesine izin vermez.
+"Simge stili" düğmesiyle sade "Usage Sync" simgesine geçebilirsin.
+Tamamen gizlemek için başlatıcının "Uygulama gizle" ayarını veya Özel Alanı kullan.
+
+
+DOSYALAR
+Send.java          Süre hesabı, PNG üretimi ve Kustom yayını.
+IconProvider.java  PNG'leri salt okunur sunar.
+Main.java          Ana ekran.
+GuideDialog.java   3 sekmeli rehber, kopyalanabilir formül ve kaynak.
+RestrictedGuide    Kısıtlanmış ayarlar görsel rehberi.
+IconTile.java      Hızlı Ayarlar kutucuğu.
+L.java             40 dil metinleri (varsayılan İngilizce).
+gonder.p12         İmza anahtarı (güncelleme için aynı kalmalı).

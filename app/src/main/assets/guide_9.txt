@@ -1,0 +1,11 @@
+FLÖDE: larm eller ”Skicka nu” → Send.run läser dagens användning, summerar tiden per app och skickar variabler till KLWP och KWGT. Inget internet, inga filer.
+
+AndroidManifest.xml: behörighet för användningsdata (slås på manuellt), start efter omstart och exakta larm; queries visar appnamn; tar bort LogSenderService som orsakade krascher. .Main är skärmen, .Icon den döljbara ikonen, .Send mottagaren.
+
+Send.java: ställer först nästa larm (5 minuter, väcker inte telefonen). Läser från 6 timmar före midnatt och räknar från 00:00. Hemskärmen tas bort och listan sorteras efter tid.
+
+Variabler: toplam, dk, yuzde, saat, ad1–6, sure1–6, dk1–6, paket1–6. KLWP: $br(yenge, toplam)$
+
+Main.java bygger skärmen, skickar vid öppning, visar guiden, byter språk och döljer ikonen. L.java har språken.
+
+Övrigt: ic.xml är ikonen, Gradle-filerna bygger appen, gonder.p12 är signeringsnyckeln (spara den för uppdateringar).

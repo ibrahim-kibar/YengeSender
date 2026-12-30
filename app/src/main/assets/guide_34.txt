@@ -1,0 +1,11 @@
+FLUX: alarma sau „Trimite acum” → Send.run citește utilizarea de azi, adună timpul fiecărei aplicații și trimite variabile către KLWP și KWGT. Fără internet sau fișiere.
+
+AndroidManifest.xml: permisiunea de acces la utilizare (se activează manual), pornire după repornire și alarme exacte; queries permite vederea numelor aplicațiilor; elimină LogSenderService care provoca blocări. .Main e ecranul, .Icon pictograma ce poate fi ascunsă, .Send receptorul.
+
+Send.java: mai întâi setează alarma următoare (5 minute, fără a trezi telefonul). Citește de la 6 ore înainte de miezul nopții, numără de la 00:00. Exclude ecranul principal și sortează după timp.
+
+Variabile: toplam, dk, yuzde, saat, ad1–6, sure1–6, dk1–6, paket1–6. KLWP: $br(yenge, toplam)$
+
+Main.java construiește ecranul, trimite la deschidere, arată ghidul, schimbă limba și ascunde pictograma. L.java conține limbile.
+
+Altele: ic.xml e pictograma, fișierele Gradle compilează, gonder.p12 e cheia de semnare (păstreaz-o pentru actualizări).

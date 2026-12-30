@@ -1,0 +1,11 @@
+LUỒNG: báo thức hoặc "Gửi ngay" → Send.run đọc mức sử dụng hôm nay, cộng thời gian từng ứng dụng rồi gửi biến đến KLWP và KWGT. Không internet, không tệp.
+
+AndroidManifest.xml: quyền truy cập sử dụng (bật thủ công), khởi động sau khi mở máy và báo thức chính xác; queries để thấy tên ứng dụng; loại bỏ LogSenderService gây sập. .Main là màn hình, .Icon là biểu tượng ẩn được, .Send là bộ nhận.
+
+Send.java: trước tiên đặt báo thức kế tiếp (5 phút, không đánh thức máy). Đọc từ 6 giờ trước nửa đêm, tính từ 00:00. Thời gian chạy khi ứng dụng ở phía trước. Bỏ màn hình chính và sắp theo thời lượng.
+
+Biến: toplam (tổng), dk (phút), yuzde (% của 24 giờ), saat (giờ gửi), ad1–6 (tên), sure1–6, dk1–6, paket1–6. Trong KLWP: $br(yenge, toplam)$
+
+Main.java dựng màn hình, gửi khi mở, hiện hướng dẫn, đổi ngôn ngữ và ẩn biểu tượng. L.java chứa các ngôn ngữ.
+
+Khác: ic.xml là biểu tượng, tệp Gradle để biên dịch, gonder.p12 là khóa ký (giữ lại để cập nhật).

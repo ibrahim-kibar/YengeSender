@@ -1,0 +1,9 @@
+KULKU: herätys tai ”Lähetä nyt” → Send.run lukee päivän käytön, laskee ajan sovelluksittain ja lähettää muuttujat KLWP:lle ja KWGT:lle. Ei internetiä eikä tiedostoja.
+
+AndroidManifest.xml: käyttötietojen lupa (otetaan käyttöön käsin), käynnistys uudelleenkäynnistyksen jälkeen ja tarkat herätykset; poistaa LogSenderServicen. .Main on näyttö, .Icon piilotettava kuvake, .Send vastaanotin.
+
+Send.java: asettaa ensin seuraavan herätyksen (5 minuuttia), laskee klo 00:00 alkaen ja järjestää ajan mukaan.
+
+Muuttujat: toplam, dk, yuzde, saat, ad1–6, sure1–6, dk1–6, paket1–6. KLWP: $br(yenge, toplam)$
+
+Main.java rakentaa näytön, näyttää oppaan, vaihtaa kielen ja piilottaa kuvakkeen. L.java sisältää kielet. gonder.p12 on allekirjoitusavain.

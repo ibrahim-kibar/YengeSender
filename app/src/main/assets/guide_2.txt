@@ -1,0 +1,11 @@
+ABLAUF: Alarm oder „Jetzt senden“ → Send.run liest die heutigen Nutzungsereignisse, summiert die Zeit je App und sendet Variablen an KLWP und KWGT. Kein Internet, keine Dateien.
+
+AndroidManifest.xml: Berechtigungen für Nutzungsdaten (manuell aktivieren), Neustart nach dem Booten und genaue Alarme; queries macht App-Namen sichtbar; der abstürzende LogSenderService wird entfernt. .Main ist der Bildschirm, .Icon das abschaltbare Startsymbol, .Send der Empfänger.
+
+Send.java: plant zuerst den nächsten Alarm (in 5 Minuten, ohne das Gerät zu wecken). Liest ab 6 Stunden vor Mitternacht, zählt ab 00:00. Die Zeit läuft, solange eine App im Vordergrund ist. Der Startbildschirm wird entfernt, der Rest nach Zeit sortiert.
+
+Variablen: toplam (Summe), dk (Minuten), yuzde (% von 24 h), saat (Sendezeit), ad1–6 (Namen), sure1–6, dk1–6, paket1–6. In KLWP: $br(yenge, toplam)$
+
+Main.java baut den Bildschirm, sendet beim Öffnen, zeigt die Anleitung, wechselt die Sprache und versteckt das Symbol. L.java enthält die Sprachen.
+
+Sonstiges: ic.xml ist das Symbol, Gradle-Dateien steuern den Build, gonder.p12 ist der Signaturschlüssel (für Updates behalten).

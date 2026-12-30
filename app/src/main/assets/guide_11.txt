@@ -1,0 +1,11 @@
+ALUR: alarm atau "Kirim sekarang" → Send.run membaca data penggunaan hari ini, menjumlahkan waktu tiap aplikasi, lalu mengirim variabel ke KLWP dan KWGT. Tanpa internet dan berkas.
+
+AndroidManifest.xml: izin akses penggunaan (diaktifkan manual), mulai ulang setelah boot, dan alarm tepat; queries agar nama aplikasi terlihat; menghapus LogSenderService yang membuat macet. .Main adalah layar, .Icon ikon yang bisa disembunyikan, .Send penerima.
+
+Send.java: pertama menjadwalkan alarm berikutnya (5 menit, tanpa membangunkan ponsel). Membaca sejak 6 jam sebelum tengah malam, menghitung dari 00:00. Waktu berjalan selama aplikasi di depan. Layar utama dibuang, sisanya diurutkan.
+
+Variabel: toplam (total), dk (menit), yuzde (% dari 24 jam), saat (waktu kirim), ad1–6 (nama), sure1–6, dk1–6, paket1–6. Di KLWP: $br(yenge, toplam)$
+
+Main.java membuat layar, mengirim saat dibuka, menampilkan panduan, mengganti bahasa, dan menyembunyikan ikon. L.java berisi bahasa.
+
+Lainnya: ic.xml ikon, berkas Gradle untuk build, gonder.p12 kunci tanda tangan (simpan agar bisa diperbarui).

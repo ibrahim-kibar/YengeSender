@@ -1,0 +1,11 @@
+FOLYAMAT: ébresztő vagy „Küldés most” → a Send.run beolvassa a mai használatot, alkalmazásonként összeadja az időt, és változókat küld a KLWP-nek és a KWGT-nek. Nincs internet, nincsenek fájlok.
+
+AndroidManifest.xml: használati hozzáférés (kézzel kell bekapcsolni), indulás újraindítás után és pontos ébresztők; a queries láthatóvá teszi az appneveket; eltávolítja az összeomlást okozó LogSenderService-t. .Main a képernyő, .Icon az elrejthető ikon, .Send a vevő.
+
+Send.java: először beállítja a következő ébresztőt (5 perc, a telefon felébresztése nélkül). Éjfél előtt 6 órától olvas, 00:00-tól számol. A kezdőképernyőt kihagyja, és idő szerint rendez.
+
+Változók: toplam, dk, yuzde, saat, ad1–6, sure1–6, dk1–6, paket1–6. KLWP: $br(yenge, toplam)$
+
+A Main.java felépíti a képernyőt, megnyitáskor küld, mutatja az útmutatót, nyelvet vált és elrejti az ikont. Az L.java tartalmazza a nyelveket.
+
+Egyéb: az ic.xml az ikon, a Gradle-fájlok fordítanak, a gonder.p12 az aláírókulcs (őrizd meg a frissítésekhez).

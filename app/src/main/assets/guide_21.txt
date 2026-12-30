@@ -1,0 +1,11 @@
+ALIRAN: penggera atau "Hantar sekarang" → Send.run membaca penggunaan hari ini, menjumlahkan masa setiap aplikasi dan menghantar pemboleh ubah ke KLWP dan KWGT. Tiada internet atau fail.
+
+AndroidManifest.xml: kebenaran akses penggunaan (dihidupkan secara manual), mula selepas but semula dan penggera tepat; queries untuk melihat nama aplikasi; membuang LogSenderService yang menyebabkan ranap. .Main ialah skrin, .Icon ikon boleh disembunyikan, .Send penerima.
+
+Send.java: mula-mula menetapkan penggera seterusnya (5 minit, tanpa membangunkan telefon). Membaca dari 6 jam sebelum tengah malam, mengira dari 00:00. Skrin utama dibuang dan senarai disusun mengikut masa.
+
+Pemboleh ubah: toplam, dk, yuzde, saat, ad1–6, sure1–6, dk1–6, paket1–6. KLWP: $br(yenge, toplam)$
+
+Main.java membina skrin, menghantar semasa dibuka, memaparkan panduan, menukar bahasa dan menyembunyikan ikon. L.java mengandungi bahasa.
+
+Lain-lain: ic.xml ikon, fail Gradle untuk binaan, gonder.p12 kunci tandatangan (simpan untuk kemas kini).

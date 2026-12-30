@@ -1,0 +1,9 @@
+DALOY: alarm o "Ipadala" → binabasa ng Send.run ang paggamit ngayong araw, pinagsasama ang oras ng bawat app at nagpapadala ng mga variable sa KLWP at KWGT. Walang internet o file.
+
+AndroidManifest.xml: pahintulot sa usage access (manu-manong bubuksan), pagsisimula pagkatapos mag-reboot at eksaktong alarm; inaalis ang LogSenderService. .Main ang screen, .Icon ang naitatagong icon, .Send ang receiver.
+
+Send.java: itinatakda muna ang susunod na alarm (5 minuto), nagbibilang mula 00:00 at inaayos ayon sa oras.
+
+Mga variable: toplam, dk, yuzde, saat, ad1–6, sure1–6, dk1–6, paket1–6. KLWP: $br(yenge, toplam)$
+
+Ang Main.java ang gumagawa ng screen, nagpapakita ng gabay, nagpapalit ng wika at nagtatago ng icon. Nasa L.java ang mga wika. Susi sa pagpirma ang gonder.p12.

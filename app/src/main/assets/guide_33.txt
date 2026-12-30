@@ -1,0 +1,11 @@
+PRŮBĚH: budík nebo „Odeslat“ → Send.run přečte dnešní využití, sečte čas jednotlivých aplikací a pošle proměnné do KLWP a KWGT. Bez internetu a souborů.
+
+AndroidManifest.xml: přístup k údajům o využití (zapíná se ručně), spuštění po restartu a přesné budíky; queries umožní vidět názvy aplikací; odstraní LogSenderService, který způsoboval pády. .Main je obrazovka, .Icon skrývatelná ikona, .Send přijímač.
+
+Send.java: nejdřív nastaví další budík (za 5 minut, bez probouzení telefonu). Čte od 6 hodin před půlnocí, počítá od 00:00. Vynechá domovskou obrazovku a seřadí podle času.
+
+Proměnné: toplam, dk, yuzde, saat, ad1–6, sure1–6, dk1–6, paket1–6. KLWP: $br(yenge, toplam)$
+
+Main.java sestaví obrazovku, odesílá při otevření, ukazuje průvodce, mění jazyk a skrývá ikonu. L.java obsahuje jazyky.
+
+Ostatní: ic.xml je ikona, soubory Gradle slouží k sestavení, gonder.p12 je podpisový klíč (uschovejte pro aktualizace).

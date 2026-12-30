@@ -1,0 +1,1918 @@
+════ Send.java ════
+package com.yenge.gonder;
+
+import android.app.AlarmManager;
+import android.app.AppOpsManager;
+import android.app.PendingIntent;
+import android.app.usage.UsageEvents;
+import android.app.usage.UsageStatsManager;
+import android.content.*;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Process;
+import android.os.SystemClock;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.text.SimpleDateFormat;
+import java.util.*;
+
+public class Send extends BroadcastReceiver {
+    private static final int TOP_LIMIT = 10;
+    private static final String[] KUSTOM_PACKAGES = {
+        "org.kustom.wallpaper", "org.kustom.widget", "org.kustom.lockscreen"
+    };
+
+    static final class AppEntry {
+        final String label, duration, pkg;
+        final long ms;
+        AppEntry(String label, String duration, long ms, String pkg) {
+            this.label = label; this.duration = duration; this.ms = ms; this.pkg = pkg;
+        }
+    }
+
+    static final class Result {
+        final boolean granted;
+        final long totalMs;
+        final String status, sentAt, totalText;
+        final List<AppEntry> top;
+        Result(boolean granted, long totalMs, String totalText, String status, String sentAt, List<AppEntry> top) {
+            this.granted = granted; this.totalMs = totalMs; this.totalText = totalText;
+            this.status = status; this.sentAt = sentAt; this.top = top;
+        }
+    }
+
+    @Override public void onReceive(Context c, Intent i) { run(c); }
+
+    static boolean hasUsageAccess(Context c) {
+        AppOpsManager ops = (AppOpsManager) c.getSystemService(Context.APP_OPS_SERVICE);
+        if (ops == null) return false;
+        int mode = Build.VERSION.SDK_INT >= 29
+            ? ops.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), c.getPackageName())
+            : ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), c.getPackageName());
+        return mode == AppOpsManager.MODE_ALLOWED;
+    }
+
+    /** Schedules the next cycle, sums today's usage, exports PNG assets, and broadcasts to Kustom. */
+    static Result run(Context c) {
+        schedule(c);
+        Date nowDate = new Date();
+        SimpleDateFormat hm = new SimpleDateFormat("HH:mm", Locale.US);
+        String sentAt = hm.format(nowDate);
+        String dateStr = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(nowDate);
+        String dayName = new SimpleDateFormat("EEEE", L.current(c) == 1 ? new Locale("tr", "TR") : Locale.US).format(nowDate);
+
+        if (!hasUsageAccess(c)) {
+            return new Result(false, 0, text(c, 0), L.get(c, L.NODATA), sentAt, Collections.<AppEntry>emptyList());
+        }
+
+        UsageStatsManager usm = (UsageStatsManager) c.getSystemService(Context.USAGE_STATS_SERVICE);
+        if (usm == null) {
+            return new Result(false, 0, text(c, 0), L.get(c, L.NODATA), sentAt, Collections.<AppEntry>emptyList());
+        }
+
+        Calendar day = Calendar.getInstance();
+        day.set(Calendar.HOUR_OF_DAY, 0); day.set(Calendar.MINUTE, 0); day.set(Calendar.SECOND, 0); day.set(Calendar.MILLISECOND, 0);
+        long start = day.getTimeInMillis(), now = System.currentTimeMillis();
+
+        UsageEvents events;
+        try {
+            events = usm.queryEvents(start - 21600000L, now);
+        } catch (SecurityException | IllegalStateException x) {
+            return new Result(false, 0, text(c, 0), L.get(c, L.NODATA), sentAt, Collections.<AppEntry>emptyList());
+        }
+        if (events == null) {
+            return new Result(true, 0, text(c, 0), L.get(c, L.NODATA), sentAt, Collections.<AppEntry>emptyList());
+        }
+
+        final Map<String, Long> used = new HashMap<>();
+        UsageEvents.Event e = new UsageEvents.Event();
+        String pkg = null, cls = null; long since = 0;
+        long firstOpen = 0, lastActive = 0;
+        int unlocks = 0;
+
+        while (events.hasNextEvent() && events.getNextEvent(e)) {
+            int t = e.getEventType();
+            long ts = e.getTimeStamp();
+            if (ts >= start && t == UsageEvents.Event.KEYGUARD_HIDDEN) unlocks++;
+            boolean resumed = t == UsageEvents.Event.ACTIVITY_RESUMED;
+            if (ts >= start && resumed) {
+                if (firstOpen == 0) firstOpen = ts;
+                lastActive = ts;
+            }
+            boolean screenOffOrLock = t == UsageEvents.Event.SCREEN_NON_INTERACTIVE
+                || t == UsageEvents.Event.KEYGUARD_SHOWN
+                || t == UsageEvents.Event.DEVICE_SHUTDOWN;
+            boolean closed = (t == UsageEvents.Event.ACTIVITY_PAUSED || t == UsageEvents.Event.ACTIVITY_STOPPED)
+                && Objects.equals(e.getPackageName(), pkg) && Objects.equals(e.getClassName(), cls);
+            if ((resumed || screenOffOrLock || closed) && pkg != null) {
+                add(used, pkg, ts - Math.max(since, start));
+                pkg = null;
+            }
+            if (resumed) {
+                pkg = e.getPackageName();
+                cls = e.getClassName();
+                since = ts;
+            }
+        }
+        if (pkg != null) add(used, pkg, now - Math.max(since, start));
+
+        PackageManager pm = c.getPackageManager();
+        Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
+        for (ResolveInfo r : pm.queryIntentActivities(home, 0)) {
+            if (r.activityInfo != null) used.remove(r.activityInfo.packageName);
+        }
+
+        List<String> sorted = new ArrayList<>(used.keySet());
+        Collections.sort(sorted, new Comparator<String>() {
+            public int compare(String a, String b) { return used.get(b).compareTo(used.get(a)); }
+        });
+
+        long total = 0;
+        for (long v : used.values()) total += v;
+        long totalMin = total / 60000L;
+        String totalText = text(c, total);
+        long pct = Math.min(100L, total * 100L / 86400000L);
+
+        List<String> names = new ArrayList<>(), values = new ArrayList<>();
+        put(names, values, "total", totalText);
+        put(names, values, "min", "" + totalMin);
+        put(names, values, "hr", "" + (totalMin / 60));
+        put(names, values, "rm", "" + (totalMin % 60));
+        put(names, values, "pct", "" + pct);
+        put(names, values, "time", sentAt);
+        put(names, values, "date", dateStr);
+        put(names, values, "day", dayName);
+        put(names, values, "apps", "" + sorted.size());
+        put(names, values, "unlocks", "" + unlocks);
+        put(names, values, "first", firstOpen == 0 ? "" : hm.format(new Date(firstOpen)));
+        put(names, values, "last", lastActive == 0 ? "" : hm.format(new Date(lastActive)));
+
+        File iconDir = IconProvider.iconDir(c);
+        List<AppEntry> top = new ArrayList<>();
+        for (int n = 0; n < TOP_LIMIT; n++) {
+            int idx = n + 1;
+            String p = n < sorted.size() ? sorted.get(n) : null;
+            String label = "";
+            String pngUri = "";
+            if (p != null) {
+                try { label = pm.getApplicationLabel(pm.getApplicationInfo(p, 0)).toString(); }
+                catch (Exception x) { label = p; }
+                String fileName = "app_" + idx + ".png";
+                if (saveAppIconPng(pm, p, new File(iconDir, fileName))) {
+                    pngUri = IconProvider.uriFor(fileName).toString();
+                }
+            }
+            long v = p == null ? 0 : used.get(p);
+            long m = v / 60000L;
+            long share = (total > 0 && p != null) ? Math.min(100L, Math.round(v * 100.0 / total)) : 0L;
+            String dur = p == null ? "" : text(c, v);
+
+            put(names, values, idx + "app", label);
+            put(names, values, idx + "t", dur);
+            put(names, values, idx + "m", "" + m);
+            put(names, values, idx + "h", "" + (m / 60));
+            put(names, values, idx + "rm", "" + (m % 60));
+            put(names, values, idx + "pct", "" + share);
+            put(names, values, idx + "pkg", p == null ? "" : p);
+            put(names, values, idx + "png", pngUri);
+
+            if (p != null) top.add(new AppEntry(label, dur, v, p));
+        }
+
+        if (!top.isEmpty()) {
+            AppEntry first = top.get(0);
+            long topShare = total > 0 ? Math.min(100L, Math.round(first.ms * 100.0 / total)) : 0L;
+            put(names, values, "top", first.label);
+            put(names, values, "top_t", first.duration);
+            put(names, values, "top_pkg", first.pkg);
+            put(names, values, "top_pct", "" + topShare);
+        } else {
+            put(names, values, "top", "");
+            put(names, values, "top_t", "");
+            put(names, values, "top_pkg", "");
+            put(names, values, "top_pct", "0");
+        }
+
+        String chartUri = "";
+        if (saveChartPng(c, totalText, top, new File(iconDir, "chart.png"))) {
+            chartUri = IconProvider.uriFor("chart.png").toString();
+        }
+        put(names, values, "chart", chartUri);
+
+        grantProviderAccess(c);
+        for (String target : KUSTOM_PACKAGES) {
+            c.sendBroadcast(new Intent("org.kustom.action.SEND_VAR").setPackage(target)
+                .putExtra("org.kustom.action.EXT_NAME", "yenge")
+                .putExtra("org.kustom.action.VAR_NAME_ARRAY", names.toArray(new String[0]))
+                .putExtra("org.kustom.action.VAR_VALUE_ARRAY", values.toArray(new String[0])));
+        }
+
+        String msg = total == 0 ? L.get(c, L.NODATA) : L.get(c, L.SENT) + totalText;
+        List<AppEntry> preview = top.size() > 6 ? top.subList(0, 6) : top;
+        return new Result(true, total, totalText, msg, sentAt, preview);
+    }
+
+    private static void grantProviderAccess(Context c) {
+        Uri base = Uri.parse("content://" + IconProvider.AUTHORITY + "/");
+        for (String target : KUSTOM_PACKAGES) {
+            try { c.grantUriPermission(target, base, Intent.FLAG_GRANT_READ_URI_PERMISSION); }
+            catch (Exception ignored) {}
+        }
+    }
+
+    private static boolean saveAppIconPng(PackageManager pm, String pkg, File out) {
+        try {
+            Drawable d = pm.getApplicationIcon(pkg);
+            int size = 96;
+            Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+            Canvas cv = new Canvas(bmp);
+            d.setBounds(0, 0, size, size);
+            d.draw(cv);
+            try (FileOutputStream fos = new FileOutputStream(out)) {
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, fos);
+            }
+            bmp.recycle();
+            return true;
+        } catch (Exception x) {
+            return false;
+        }
+    }
+
+    private static boolean saveChartPng(Context c, String totalText, List<AppEntry> top, File out) {
+        try {
+            int w = 640, h = 300;
+            Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            Canvas cv = new Canvas(bmp);
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+            // Card background matching ic.xml palette
+            p.setColor(0xFF1F5C57);
+            cv.drawRoundRect(new RectF(0, 0, w, h), 28, 28, p);
+
+            p.setColor(0xFFD6E6E4);
+            p.setTextSize(20);
+            p.setTypeface(Typeface.DEFAULT);
+            cv.drawText(L.get(c, L.TODAY), 30, 42, p);
+
+            p.setColor(0xFFFFFFFF);
+            p.setTextSize(34);
+            p.setTypeface(Typeface.DEFAULT_BOLD);
+            cv.drawText(totalText, 30, 82, p);
+
+            int count = Math.min(5, top.size());
+            long maxMs = count > 0 ? Math.max(1L, top.get(0).ms) : 1L;
+            float y = 114;
+            for (int i = 0; i < count; i++) {
+                AppEntry a = top.get(i);
+                String name = a.label.length() > 18 ? a.label.substring(0, 17) + "…" : a.label;
+                p.setColor(0xFFFFFFFF);
+                p.setTextSize(19);
+                p.setTypeface(Typeface.DEFAULT);
+                cv.drawText(name, 30, y + 16, p);
+
+                p.setColor(0xFFD6E6E4);
+                p.setTextAlign(Paint.Align.RIGHT);
+                cv.drawText(a.duration, w - 30, y + 16, p);
+                p.setTextAlign(Paint.Align.LEFT);
+
+                float barX = 240, barW = w - 240 - 130;
+                p.setColor(0x33FFFFFF);
+                cv.drawRoundRect(new RectF(barX, y + 4, barX + barW, y + 18), 7, 7, p);
+                float ratio = Math.max(0.05f, (float) a.ms / (float) maxMs);
+                p.setColor(i == 0 ? 0xFFF2C14E : 0xFF9AD3CC);
+                cv.drawRoundRect(new RectF(barX, y + 4, barX + barW * ratio, y + 18), 7, 7, p);
+                y += 35;
+            }
+
+            try (FileOutputStream fos = new FileOutputStream(out)) {
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, fos);
+            }
+            bmp.recycle();
+            return true;
+        } catch (Exception x) {
+            return false;
+        }
+    }
+
+    private static void add(Map<String, Long> m, String key, long ms) {
+        if (key != null && ms > 0) m.put(key, (m.containsKey(key) ? m.get(key) : 0L) + ms);
+    }
+    private static void put(List<String> n, List<String> v, String name, String value) { n.add(name); v.add(value); }
+    static String text(Context c, long ms) {
+        long m = Math.max(0, ms) / 60000;
+        String h = " " + L.get(c, L.H) + " ", min = " " + L.get(c, L.M);
+        return m >= 60 ? (m / 60) + h + (m % 60) + min : m + min;
+    }
+
+    /** Non-wakeup alarm every 5 minutes while the device is awake. */
+    private static void schedule(Context c) {
+        AlarmManager a = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
+        if (a == null) return;
+        PendingIntent p = PendingIntent.getBroadcast(c, 0, new Intent(c, Send.class),
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        long at = SystemClock.elapsedRealtime() + 300000;
+        try { a.setExact(AlarmManager.ELAPSED_REALTIME, at, p); }
+        catch (SecurityException x) { a.set(AlarmManager.ELAPSED_REALTIME, at, p); }
+    }
+}
+
+════ IconProvider.java ════
+package com.yenge.gonder;
+
+import android.content.ContentProvider;
+import android.content.ContentValues;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.ParcelFileDescriptor;
+import java.io.File;
+import java.io.FileNotFoundException;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
+
+/** Read-only provider serving generated PNG app icons and the top-apps bar chart to Kustom. */
+public class IconProvider extends ContentProvider {
+    static final String AUTHORITY = "com.yenge.gonder.icons";
+    private static final Set<String> ALLOWED = new HashSet<>(Arrays.asList(
+        "app_1.png", "app_2.png", "app_3.png", "app_4.png", "app_5.png",
+        "app_6.png", "app_7.png", "app_8.png", "app_9.png", "app_10.png",
+        "chart.png"
+    ));
+
+    static Uri uriFor(String fileName) {
+        return Uri.parse("content://" + AUTHORITY + "/" + fileName);
+    }
+
+    static File iconDir(android.content.Context c) {
+        File dir = new File(c.getFilesDir(), "icons");
+        if (!dir.exists()) dir.mkdirs();
+        return dir;
+    }
+
+    @Override public boolean onCreate() { return true; }
+
+    @Override public String getType(Uri uri) { return "image/png"; }
+
+    @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
+        String name = uri.getLastPathSegment();
+        if (name == null || !ALLOWED.contains(name) || getContext() == null) {
+            throw new FileNotFoundException("Not found: " + uri);
+        }
+        File file = new File(iconDir(getContext()), name);
+        if (!file.exists()) throw new FileNotFoundException("Missing file: " + name);
+        return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
+    }
+
+    @Override public Cursor query(Uri u, String[] p, String s, String[] a, String o) { return null; }
+    @Override public Uri insert(Uri u, ContentValues v) { return null; }
+    @Override public int delete(Uri u, String s, String[] a) { return 0; }
+    @Override public int update(Uri u, ContentValues v, String s, String[] a) { return 0; }
+}
+
+════ Main.java ════
+package com.yenge.gonder;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.*;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Bundle;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.*;
+import java.util.List;
+
+public class Main extends Activity {
+    private static final int C_BG = 0xFFF4F7F6;
+    private static final int C_SURFACE = 0xFFFFFFFF;
+    private static final int C_BORDER = 0xFFD8E3E0;
+    private static final int C_TEAL = 0xFF1F5C57;
+    private static final int C_TEAL_DARK = 0xFF16433F;
+    private static final int C_GOLD = 0xFFF2C14E;
+    private static final int C_INK = 0xFF132624;
+    private static final int C_MUTED = 0xFF526663;
+    private static final int C_OK_BG = 0xFFE1F3EC;
+    private static final int C_OK_FG = 0xFF166149;
+    private static final int C_WARN_BG = 0xFFFAEAE7;
+    private static final int C_WARN_FG = 0xFF8E3B2E;
+    private static final String FORMULA = "$br(yenge, total)$";
+    private static final String OPEN_COMPONENT = "com.yenge.gonder/.Main";
+
+    private TextView badgeView, totalView, metaView, toastNote;
+    private LinearLayout appsBox;
+    private Button grantBtn, iconBtn;
+
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        getWindow().setStatusBarColor(C_BG);
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(C_BG);
+        scroll.setFitsSystemWindows(true);
+        scroll.setFillViewport(true);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(18), dp(20), dp(18), dp(28));
+        scroll.addView(root);
+
+        root.addView(buildHeader());
+        root.addView(space(16));
+        root.addView(buildHeroCard());
+        root.addView(space(12));
+        root.addView(buildAppsCard());
+        root.addView(space(12));
+        root.addView(buildActions());
+        root.addView(space(12));
+        root.addView(buildFormulaCard());
+
+        toastNote = new TextView(this);
+        toastNote.setTextSize(12);
+        toastNote.setTextColor(C_MUTED);
+        toastNote.setGravity(Gravity.CENTER_HORIZONTAL);
+        toastNote.setPadding(0, dp(10), 0, 0);
+        root.addView(toastNote);
+
+        setContentView(scroll);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        refresh();
+    }
+
+    private View buildHeader() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(getApplicationInfo().icon);
+        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(42), dp(42));
+        iconLp.rightMargin = dp(12);
+        row.addView(icon, iconLp);
+
+        LinearLayout titles = new LinearLayout(this);
+        titles.setOrientation(LinearLayout.VERTICAL);
+        TextView title = new TextView(this);
+        title.setText("Yenge Sender");
+        title.setTextSize(20);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextColor(C_INK);
+        titles.addView(title);
+
+        TextView sub = new TextView(this);
+        sub.setText("v2.5  •  KLWP / KWGT / KLCK");
+        sub.setTextSize(12);
+        sub.setTextColor(C_MUTED);
+        titles.addView(sub);
+        row.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button langBtn = pillButton(L.NAMES[L.current(this)], C_SURFACE, C_INK, C_BORDER);
+        langBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { language(); }
+        });
+        row.addView(langBtn);
+        return row;
+    }
+
+    private View buildHeroCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(18), dp(18), dp(18), dp(18));
+        card.setBackground(roundRect(C_TEAL, 18, 0));
+
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView label = new TextView(this);
+        label.setText(L.get(this, L.TODAY));
+        label.setTextSize(13);
+        label.setTextColor(0xFFD6E6E4);
+        topRow.addView(label, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        badgeView = new TextView(this);
+        badgeView.setTextSize(11);
+        badgeView.setTypeface(Typeface.DEFAULT_BOLD);
+        badgeView.setPadding(dp(10), dp(4), dp(10), dp(4));
+        topRow.addView(badgeView);
+        card.addView(topRow);
+
+        totalView = new TextView(this);
+        totalView.setTextSize(34);
+        totalView.setTypeface(Typeface.DEFAULT_BOLD);
+        totalView.setTextColor(Color.WHITE);
+        totalView.setPadding(0, dp(8), 0, dp(4));
+        card.addView(totalView);
+
+        metaView = new TextView(this);
+        metaView.setTextSize(12);
+        metaView.setTextColor(0xFFD6E6E4);
+        card.addView(metaView);
+        return card;
+    }
+
+    private View buildAppsCard() {
+        LinearLayout card = surfaceCard();
+        TextView heading = new TextView(this);
+        heading.setText(L.get(this, L.TOP_APPS));
+        heading.setTextSize(13);
+        heading.setTypeface(Typeface.DEFAULT_BOLD);
+        heading.setTextColor(C_INK);
+        heading.setPadding(0, 0, 0, dp(8));
+        card.addView(heading);
+
+        appsBox = new LinearLayout(this);
+        appsBox.setOrientation(LinearLayout.VERTICAL);
+        card.addView(appsBox);
+        return card;
+    }
+
+    private View buildActions() {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+
+        grantBtn = fullButton(L.get(this, L.GRANT), C_TEAL, Color.WHITE, 0);
+        grantBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { RestrictedGuide.show(Main.this); }
+        });
+        col.addView(grantBtn);
+        col.addView(space(8));
+
+        LinearLayout row1 = new LinearLayout(this);
+        row1.setOrientation(LinearLayout.HORIZONTAL);
+        Button sendBtn = fullButton(L.get(this, L.SEND), C_GOLD, C_INK, 0);
+        sendBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { refresh(); }
+        });
+        row1.addView(sendBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row1.addView(hSpace(8));
+
+        Button guideBtn = fullButton(L.get(this, L.GUIDE), C_SURFACE, C_INK, C_BORDER);
+        guideBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { GuideDialog.show(Main.this); }
+        });
+        row1.addView(guideBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        col.addView(row1);
+        col.addView(space(8));
+
+        iconBtn = fullButton(iconHidden() ? L.get(this, L.SHOW_ICON) : L.get(this, L.HIDE_ICON), C_SURFACE, C_INK, C_BORDER);
+        iconBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { onIconButton(); }
+        });
+        col.addView(iconBtn);
+        return col;
+    }
+
+    private View buildFormulaCard() {
+        LinearLayout card = surfaceCard();
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView label = new TextView(this);
+        label.setText(L.get(this, L.HELP));
+        label.setTextSize(12);
+        label.setTypeface(Typeface.DEFAULT_BOLD);
+        label.setTextColor(C_MUTED);
+        row.addView(label, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button copyBtn = pillButton(L.get(this, L.COPY), C_OK_BG, C_OK_FG, 0);
+        copyBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { copy("KLWP", FORMULA); }
+        });
+        row.addView(copyBtn);
+        card.addView(row);
+
+        TextView code = new TextView(this);
+        code.setText(FORMULA);
+        code.setTypeface(Typeface.MONOSPACE);
+        code.setTextSize(14);
+        code.setTextColor(C_TEAL_DARK);
+        code.setTextIsSelectable(true);
+        code.setPadding(0, dp(4), 0, dp(4));
+        card.addView(code);
+
+        TextView vars = new TextView(this);
+        vars.setText("total, min, hr, rm, pct, apps, unlocks, top, 1app–10app, 1t–10t, 1m–10m, 1pct–10pct, 1png–10png, chart");
+        vars.setTypeface(Typeface.MONOSPACE);
+        vars.setTextSize(11);
+        vars.setTextColor(C_MUTED);
+        vars.setTextIsSelectable(true);
+        card.addView(vars);
+        return card;
+    }
+
+    private void refresh() {
+        Send.Result res = Send.run(this);
+        if (res.granted) {
+            badgeView.setText(L.get(this, L.ACCESS_OK));
+            badgeView.setTextColor(C_OK_FG);
+            badgeView.setBackground(roundRect(C_OK_BG, 99, 0));
+            grantBtn.setBackground(roundRect(C_SURFACE, 12, C_BORDER));
+            grantBtn.setTextColor(C_MUTED);
+            totalView.setText(res.totalText);
+            metaView.setText(L.get(this, L.LAST_SENT) + ": " + res.sentAt + "  •  " + res.status);
+        } else {
+            badgeView.setText(L.get(this, L.ACCESS_NO));
+            badgeView.setTextColor(C_WARN_FG);
+            badgeView.setBackground(roundRect(C_WARN_BG, 99, 0));
+            grantBtn.setBackground(roundRect(C_TEAL, 12, 0));
+            grantBtn.setTextColor(Color.WHITE);
+            totalView.setText("—");
+            metaView.setText(L.get(this, L.NEED_ACCESS_HINT));
+        }
+
+        renderTopApps(res.granted, res.top);
+        updateIconButton();
+    }
+
+    private void renderTopApps(boolean granted, List<Send.AppEntry> top) {
+        appsBox.removeAllViews();
+        if (!granted) {
+            addMutedNote(L.get(this, L.ACCESS_NO));
+            return;
+        }
+        if (top.isEmpty()) {
+            addMutedNote(L.get(this, L.EMPTY_APPS));
+            return;
+        }
+        long maxMs = Math.max(1L, top.get(0).ms);
+        for (int i = 0; i < top.size(); i++) {
+            Send.AppEntry a = top.get(i);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.setPadding(0, i == 0 ? 0 : dp(8), 0, 0);
+
+            LinearLayout line = new LinearLayout(this);
+            line.setOrientation(LinearLayout.HORIZONTAL);
+            TextView name = new TextView(this);
+            name.setText(a.label);
+            name.setTextSize(13);
+            name.setTextColor(C_INK);
+            name.setSingleLine(true);
+            name.setEllipsize(TextUtils.TruncateAt.END);
+            line.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            TextView dur = new TextView(this);
+            dur.setText(a.duration);
+            dur.setTextSize(12);
+            dur.setTypeface(Typeface.MONOSPACE);
+            dur.setTextColor(C_MUTED);
+            line.addView(dur);
+            row.addView(line);
+
+            LinearLayout track = new LinearLayout(this);
+            track.setBackground(roundRect(0xFFEAF0EE, 99, 0));
+            LinearLayout.LayoutParams trackLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(5));
+            trackLp.topMargin = dp(4);
+            float ratio = Math.max(0.05f, (float) a.ms / (float) maxMs);
+            View fill = new View(this);
+            fill.setBackground(roundRect(i == 0 ? C_GOLD : C_TEAL, 99, 0));
+            track.addView(fill, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, ratio));
+            if (ratio < 1f) {
+                track.addView(new View(this), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f - ratio));
+            }
+            row.addView(track, trackLp);
+            appsBox.addView(row);
+        }
+    }
+
+    private void addMutedNote(String msg) {
+        TextView tv = new TextView(this);
+        tv.setText(msg);
+        tv.setTextSize(13);
+        tv.setTextColor(C_MUTED);
+        appsBox.addView(tv);
+    }
+
+    /** Switches between default (.Icon) and low-profile (.IconSubtle) launcher aliases. */
+    private void onIconButton() {
+        final boolean tr = L.current(this) == 1;
+        String[] choices = tr
+            ? new String[] {"Yenge Sender (Varsayılan)", "Usage Sync (Sade simge)"}
+            : new String[] {"Yenge Sender (Default)", "Usage Sync (Subtle icon)"};
+        int current = iconHidden() ? 1 : 0;
+        new AlertDialog.Builder(this)
+            .setTitle(L.get(this, L.ICON_HINT_TITLE))
+            .setSingleChoiceItems(choices, current, new DialogInterface.OnClickListener() {
+                public void onClick(DialogInterface d, int which) {
+                    setSubtleIcon(which == 1);
+                    toastNote.setText(which == 1
+                        ? (tr ? "Sade simge aktif (başlatıcı birkaç sn içinde yeniler)" : "Subtle icon active (launcher refreshes shortly)")
+                        : L.get(Main.this, L.SHOWN));
+                    updateIconButton();
+                    d.dismiss();
+                }
+            })
+            .setNeutralButton(L.get(this, L.COPY_OPEN), new DialogInterface.OnClickListener() {
+                public void onClick(DialogInterface d, int w) { copy("Open", OPEN_COMPONENT); }
+            })
+            .setPositiveButton(L.get(this, L.CLOSE), null)
+            .show();
+    }
+
+    private boolean iconHidden() {
+        int state = getPackageManager().getComponentEnabledSetting(new ComponentName(this, getPackageName() + ".IconSubtle"));
+        return state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED;
+    }
+
+    private void setSubtleIcon(boolean subtle) {
+        PackageManager pm = getPackageManager();
+        ComponentName mainAlias = new ComponentName(this, getPackageName() + ".Icon");
+        ComponentName subtleAlias = new ComponentName(this, getPackageName() + ".IconSubtle");
+        pm.setComponentEnabledSetting(mainAlias,
+            subtle ? PackageManager.COMPONENT_ENABLED_STATE_DISABLED : PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+            PackageManager.DONT_KILL_APP);
+        pm.setComponentEnabledSetting(subtleAlias,
+            subtle ? PackageManager.COMPONENT_ENABLED_STATE_ENABLED : PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+            PackageManager.DONT_KILL_APP);
+    }
+
+    private void updateIconButton() {
+        if (iconBtn != null) iconBtn.setText(iconHidden() ? L.get(this, L.SHOW_ICON) : L.get(this, L.HIDE_ICON));
+    }
+
+    private void language() {
+        new AlertDialog.Builder(this)
+            .setTitle(L.get(this, L.LANG))
+            .setSingleChoiceItems(L.NAMES, L.current(this), new DialogInterface.OnClickListener() {
+                public void onClick(DialogInterface d, int which) {
+                    L.set(Main.this, which); d.dismiss(); recreate();
+                }
+            }).show();
+    }
+
+    private void copy(String label, String value) {
+        ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText(label, value));
+            String msg = L.get(this, L.COPIED) + ": " + value;
+            toastNote.setText(msg);
+            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private LinearLayout surfaceCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(16), dp(14), dp(16), dp(14));
+        card.setBackground(roundRect(C_SURFACE, 16, C_BORDER));
+        return card;
+    }
+
+    private Button fullButton(String label, int bg, int fg, int stroke) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextSize(14);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setTextColor(fg);
+        b.setMinHeight(dp(46));
+        b.setPadding(dp(14), dp(10), dp(14), dp(10));
+        b.setBackground(roundRect(bg, 12, stroke));
+        b.setStateListAnimator(null);
+        return b;
+    }
+
+    private Button pillButton(String label, int bg, int fg, int stroke) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextSize(12);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setTextColor(fg);
+        b.setMinHeight(dp(36));
+        b.setMinimumHeight(dp(36));
+        b.setPadding(dp(12), dp(6), dp(12), dp(6));
+        b.setBackground(roundRect(bg, 99, stroke));
+        b.setStateListAnimator(null);
+        return b;
+    }
+
+    private GradientDrawable roundRect(int fill, int radiusDp, int strokeColor) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(fill);
+        d.setCornerRadius(dp(radiusDp));
+        if (strokeColor != 0) d.setStroke(dp(1), strokeColor);
+        return d;
+    }
+
+    private View space(int dpVal) {
+        View v = new View(this);
+        v.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(dpVal)));
+        return v;
+    }
+
+    private View hSpace(int dpVal) {
+        View v = new View(this);
+        v.setLayoutParams(new LinearLayout.LayoutParams(dp(dpVal), 1));
+        return v;
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+}
+
+════ GuideDialog.java ════
+package com.yenge.gonder;
+
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Spinner;
+import android.widget.TextView;
+import android.widget.Toast;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Scanner;
+
+/** Three-tab Guide dialog: structured Overview cards, interactive Formulas, and filterable Source viewer. */
+final class GuideDialog {
+    private static final int C_TEAL = 0xFF1F5C57;
+    private static final int C_TEAL_DARK = 0xFF16433F;
+    private static final int C_GOLD = 0xFFF2C14E;
+    private static final int C_SURFACE = 0xFFFFFFFF;
+    private static final int C_CARD = 0xFFF4F7F6;
+    private static final int C_BORDER = 0xFFD8E3E0;
+    private static final int C_INK = 0xFF132624;
+    private static final int C_MUTED = 0xFF526663;
+    private static final int C_OK_BG = 0xFFE1F3EC;
+    private static final int C_OK_FG = 0xFF166149;
+    private static final int C_GOLD_BG = 0xFFFDF5DF;
+    private static final int C_GOLD_FG = 0xFF6B5010;
+
+    private GuideDialog() {}
+
+    static void show(final Context c) {
+        final boolean tr = L.current(c) == 1;
+        final String fullCode;
+        try {
+            fullCode = asset(c, "code.txt");
+        } catch (IOException x) {
+            Toast.makeText(c, L.get(c, L.FAIL), Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        LinearLayout wrap = new LinearLayout(c);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setPadding(dp(c, 14), dp(c, 10), dp(c, 14), dp(c, 4));
+
+        LinearLayout tabs = new LinearLayout(c);
+        tabs.setOrientation(LinearLayout.HORIZONTAL);
+        final Button tabOverview = tabBtn(c, tr ? "Özet" : "Overview", true);
+        final Button tabFormulas = tabBtn(c, tr ? "Formüller" : "Formulas", false);
+        final Button tabSource = tabBtn(c, tr ? "Kaynak" : "Source", false);
+        tabs.addView(tabOverview, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        tabs.addView(hSpace(c, 6));
+        tabs.addView(tabFormulas, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        tabs.addView(hSpace(c, 6));
+        tabs.addView(tabSource, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        wrap.addView(tabs);
+        wrap.addView(space(c, 10));
+
+        final ScrollView overviewPane = buildOverviewPane(c, tr);
+        final ScrollView formulaPane = buildFormulaPane(c, tr);
+        formulaPane.setVisibility(View.GONE);
+        final LinearLayout sourcePane = buildSourcePane(c, tr, fullCode);
+        sourcePane.setVisibility(View.GONE);
+
+        FrameLayout content = new FrameLayout(c);
+        content.addView(overviewPane);
+        content.addView(formulaPane);
+        content.addView(sourcePane);
+        int maxH = Math.round(c.getResources().getDisplayMetrics().heightPixels * 0.62f);
+        wrap.addView(content, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxH));
+
+        tabOverview.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                overviewPane.setVisibility(View.VISIBLE);
+                formulaPane.setVisibility(View.GONE);
+                sourcePane.setVisibility(View.GONE);
+                styleTab(c, tabOverview, true);
+                styleTab(c, tabFormulas, false);
+                styleTab(c, tabSource, false);
+            }
+        });
+        tabFormulas.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                overviewPane.setVisibility(View.GONE);
+                formulaPane.setVisibility(View.VISIBLE);
+                sourcePane.setVisibility(View.GONE);
+                styleTab(c, tabOverview, false);
+                styleTab(c, tabFormulas, true);
+                styleTab(c, tabSource, false);
+            }
+        });
+        tabSource.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                overviewPane.setVisibility(View.GONE);
+                formulaPane.setVisibility(View.GONE);
+                sourcePane.setVisibility(View.VISIBLE);
+                styleTab(c, tabOverview, false);
+                styleTab(c, tabFormulas, false);
+                styleTab(c, tabSource, true);
+            }
+        });
+
+        new AlertDialog.Builder(c)
+            .setTitle(L.get(c, L.GUIDE))
+            .setView(wrap)
+            .setPositiveButton(L.get(c, L.CLOSE), null)
+            .show();
+    }
+
+    /** Structured card-based Overview (replaces plain-text wall). */
+    private static ScrollView buildOverviewPane(Context c, boolean tr) {
+        ScrollView sv = new ScrollView(c);
+        LinearLayout col = new LinearLayout(c);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(0, 0, 0, dp(c, 12));
+        sv.addView(col);
+
+        // 1. Hero summary card + Kustom badges
+        LinearLayout hero = card(c, C_TEAL, 0);
+        TextView hTitle = new TextView(c);
+        hTitle.setText(tr ? "Ne işe yarar?" : "What it does");
+        hTitle.setTextSize(14);
+        hTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        hTitle.setTextColor(Color.WHITE);
+        hero.addView(hTitle);
+
+        TextView hBody = new TextView(c);
+        hBody.setText(tr
+            ? "Bugünkü ekran süresini 5 dakikada bir Kustom uygulamalarına yollar. İnternet kullanmaz; yalnızca simge ve grafik PNG'lerini kendi özel klasöründe tutar."
+            : "Sends today's screen time to Kustom apps every 5 minutes. Zero internet; stores only small icon and chart PNGs in its private folder.");
+        hBody.setTextSize(12.5f);
+        hBody.setTextColor(0xFFD6E6E4);
+        hBody.setPadding(0, dp(c, 4), 0, dp(c, 10));
+        hero.addView(hBody);
+
+        LinearLayout pills = new LinearLayout(c);
+        pills.setOrientation(LinearLayout.HORIZONTAL);
+        pills.addView(badge(c, "KLWP", C_GOLD, C_INK));
+        pills.addView(hSpace(c, 6));
+        pills.addView(badge(c, "KWGT", C_GOLD, C_INK));
+        pills.addView(hSpace(c, 6));
+        pills.addView(badge(c, "KLCK", C_GOLD, C_INK));
+        hero.addView(pills);
+        col.addView(hero);
+        col.addView(space(c, 10));
+
+        // 2. 3-step setup card
+        LinearLayout steps = card(c, C_CARD, C_BORDER);
+        steps.addView(cardTitle(c, tr ? "3 adımda kurulum" : "Setup in 3 steps"));
+        addStepRow(c, steps, "1",
+            tr ? "Kullanım iznini aç" : "Grant usage access",
+            tr ? "Ana ekrandaki düğmeyle görsel rehberi açıp izni etkinleştir." : "Use the main button to follow the visual guide and enable access.");
+        addStepRow(c, steps, "2",
+            tr ? "Şimdi gönder" : "Send now",
+            tr ? "Geri dönüp ilk veriyi ve PNG dosyalarını oluştur." : "Return here to generate the first data and PNG files.");
+        addStepRow(c, steps, "3",
+            tr ? "Formülü yapıştır" : "Paste a formula",
+            tr ? "KLWP, KWGT veya KLCK içinde metin veya resim öğesine ekle." : "Add it to any text or image item inside KLWP, KWGT, or KLCK.");
+        col.addView(steps);
+        col.addView(space(c, 10));
+
+        // 3. Icon note card (Android 10+)
+        LinearLayout note = card(c, C_GOLD_BG, 0xFFEAD49A);
+        TextView nTitle = new TextView(c);
+        nTitle.setText(tr ? "Simge stili notu (Android 10+)" : "Icon style note (Android 10+)");
+        nTitle.setTextSize(12.5f);
+        nTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        nTitle.setTextColor(C_GOLD_FG);
+        note.addView(nTitle);
+
+        TextView nBody = new TextView(c);
+        nBody.setText(tr
+            ? "Android 10+ uygulamaların simgesini tamamen gizlemesini engeller. \"Simge stili\" ile sade \"Usage Sync\" simgesine geçebilirsin; tam gizleme için başlatıcı ayarını veya Özel Alanı kullan."
+            : "Android 10+ blocks apps from fully hiding their own icon. Switch to the subtle \"Usage Sync\" icon via \"Icon style\", or use your launcher's Hide Apps / Private Space.");
+        nBody.setTextSize(12);
+        nBody.setTextColor(C_GOLD_FG);
+        nBody.setPadding(0, dp(c, 3), 0, 0);
+        note.addView(nBody);
+        col.addView(note);
+        col.addView(space(c, 10));
+
+        // 4. Architecture / Files card
+        LinearLayout files = card(c, C_CARD, C_BORDER);
+        files.addView(cardTitle(c, tr ? "Dosya yapısı" : "Project files"));
+        addFileRow(c, files, "Send.java", tr ? "Süre hesabı, PNG üretimi ve Kustom yayını" : "Usage math, PNG rendering, Kustom broadcast");
+        addFileRow(c, files, "IconProvider.java", tr ? "PNG simge/grafiği salt okunur sunar" : "Serves PNG icons and chart read-only");
+        addFileRow(c, files, "Main.java", tr ? "Ana ekran ve durum kartları" : "Main screen and status cards");
+        addFileRow(c, files, "GuideDialog.java", tr ? "3 sekmeli bu rehber penceresi" : "This 3-tab guide dialog");
+        addFileRow(c, files, "RestrictedGuide.java", tr ? "Kısıtlanmış ayarlar görsel rehberi" : "Visual guide for Restricted settings");
+        addFileRow(c, files, "IconTile.java", tr ? "Hızlı Ayarlar kutucuğu" : "Quick Settings tile");
+        addFileRow(c, files, "L.java", tr ? "40 dil metinleri (varsayılan İngilizce)" : "40 languages (English default)");
+        addFileRow(c, files, "gonder.p12", tr ? "İmza anahtarı (değiştirmeyin)" : "Signing key (keep for updates)");
+        col.addView(files);
+        return sv;
+    }
+
+    /** Interactive Formulas tab with a live 1–10 rank picker for per-app formulas. */
+    private static ScrollView buildFormulaPane(final Context c, final boolean tr) {
+        ScrollView sv = new ScrollView(c);
+        LinearLayout list = new LinearLayout(c);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(0, 0, 0, dp(c, 12));
+        sv.addView(list);
+
+        addSection(c, list, tr ? "GENEL" : "GENERAL");
+        addFormulaRow(c, list, "$br(yenge, total)$", tr ? "Toplam süre (2 sa 15 dk)" : "Total time (2 h 15 m)");
+        addFormulaRow(c, list, "$br(yenge, min)$", tr ? "Toplam dakika (135)" : "Total minutes (135)");
+        addFormulaRow(c, list, "$br(yenge, hr)$", tr ? "Saat kısmı (2)" : "Hours part (2)");
+        addFormulaRow(c, list, "$br(yenge, rm)$", tr ? "Kalan dakika (15)" : "Remaining minutes (15)");
+        addFormulaRow(c, list, "$br(yenge, pct)$", tr ? "24 saatin yüzdesi (0–100)" : "Percent of 24h (0–100)");
+        addFormulaRow(c, list, "$br(yenge, apps)$", tr ? "Açılan uygulama sayısı" : "Distinct apps used");
+        addFormulaRow(c, list, "$br(yenge, unlocks)$", tr ? "Yaklaşık kilit açma" : "Approx unlocks today");
+        addFormulaRow(c, list, "$br(yenge, first)$", tr ? "İlk kullanım saati" : "First usage time");
+        addFormulaRow(c, list, "$br(yenge, last)$", tr ? "Son kullanım saati" : "Last usage time");
+        addFormulaRow(c, list, "$br(yenge, time)$", tr ? "Son gönderim saati" : "Last update time");
+        addFormulaRow(c, list, "$br(yenge, date)$", tr ? "Tarih (YYYY-AA-GG)" : "Date (YYYY-MM-DD)");
+        addFormulaRow(c, list, "$br(yenge, day)$", tr ? "Gün adı" : "Weekday name");
+
+        addSection(c, list, tr ? "1. UYGULAMA KISAYOLU" : "#1 APP SHORTCUTS");
+        addFormulaRow(c, list, "$br(yenge, top)$", tr ? "En çok kullanılan ad" : "Most used app name");
+        addFormulaRow(c, list, "$br(yenge, top_t)$", tr ? "Süresi" : "Formatted time");
+        addFormulaRow(c, list, "$br(yenge, top_pct)$", tr ? "Payı (%)" : "Share (%)");
+        addFormulaRow(c, list, "$br(yenge, top_pkg)$", tr ? "Paket adı" : "Package name");
+
+        // Dynamic 1-10 rank selector
+        addSection(c, list, tr ? "İLK 10 UYGULAMA — SIRA SEÇ" : "TOP 10 APPS — PICK RANK");
+        HorizontalScrollView rankScroll = new HorizontalScrollView(c);
+        rankScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout rankRow = new LinearLayout(c);
+        rankRow.setOrientation(LinearLayout.HORIZONTAL);
+        rankScroll.addView(rankRow);
+        list.addView(rankScroll);
+        list.addView(space(c, 8));
+
+        final LinearLayout rankBox = new LinearLayout(c);
+        rankBox.setOrientation(LinearLayout.VERTICAL);
+        list.addView(rankBox);
+
+        final Button[] rankBtns = new Button[10];
+        for (int i = 0; i < 10; i++) {
+            final int rank = i + 1;
+            Button rb = new Button(c);
+            rb.setText("" + rank);
+            rb.setAllCaps(false);
+            rb.setTextSize(12);
+            rb.setTypeface(Typeface.DEFAULT_BOLD);
+            rb.setMinWidth(dp(c, 36));
+            rb.setMinimumWidth(dp(c, 36));
+            rb.setMinHeight(dp(c, 34));
+            rb.setMinimumHeight(dp(c, 34));
+            rb.setPadding(dp(c, 10), dp(c, 4), dp(c, 10), dp(c, 4));
+            rb.setStateListAnimator(null);
+            styleTab(c, rb, rank == 3);
+            rankBtns[i] = rb;
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.rightMargin = dp(c, 6);
+            rankRow.addView(rb, lp);
+            rb.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    for (int j = 0; j < 10; j++) styleTab(c, rankBtns[j], j + 1 == rank);
+                    renderRankRows(c, rankBox, rank, tr);
+                }
+            });
+        }
+        renderRankRows(c, rankBox, 3, tr);
+
+        addSection(c, list, tr ? "GRAFİK PNG (Resim > Bitmap)" : "CHART PNG (Image > Bitmap)");
+        addFormulaRow(c, list, "$br(yenge, chart)$", tr ? "İlk 5 grafik kartı (640×300)" : "Top 5 bar chart (640×300)");
+        return sv;
+    }
+
+    private static void renderRankRows(Context c, LinearLayout box, int r, boolean tr) {
+        box.removeAllViews();
+        addFormulaRow(c, box, "$br(yenge, " + r + "app)$", tr ? r + ". uygulama adı" : "#" + r + " app name");
+        addFormulaRow(c, box, "$br(yenge, " + r + "t)$", tr ? r + ". uygulama süresi" : "#" + r + " duration");
+        addFormulaRow(c, box, "$br(yenge, " + r + "m)$", tr ? r + ". uygulama dakikası" : "#" + r + " minutes");
+        addFormulaRow(c, box, "$br(yenge, " + r + "h)$", tr ? "Saat kısmı" : "Hours part");
+        addFormulaRow(c, box, "$br(yenge, " + r + "rm)$", tr ? "Kalan dakika" : "Remaining minutes");
+        addFormulaRow(c, box, "$br(yenge, " + r + "pct)$", tr ? "Toplam içindeki pay (%)" : "Share of total (%)");
+        addFormulaRow(c, box, "$br(yenge, " + r + "pkg)$", tr ? "Paket adı" : "Package name");
+        addFormulaRow(c, box, "$br(yenge, " + r + "png)$", tr ? r + ". uygulama PNG simgesi (96×96)" : "#" + r + " PNG icon (96×96)");
+    }
+
+    private static LinearLayout buildSourcePane(final Context c, boolean tr, final String fullCode) {
+        LinearLayout box = new LinearLayout(c);
+        box.setOrientation(LinearLayout.VERTICAL);
+
+        final List<String> titles = new ArrayList<>();
+        final List<String> bodies = new ArrayList<>();
+        titles.add(tr ? "Tüm dosyalar" : "All files");
+        bodies.add(fullCode);
+
+        String[] chunks = fullCode.split("════ ");
+        for (String ch : chunks) {
+            if (ch.trim().isEmpty()) continue;
+            int end = ch.indexOf(" ════");
+            if (end > 0) {
+                titles.add(ch.substring(0, end).trim());
+                bodies.add(ch.substring(end + 5).trim());
+            }
+        }
+
+        Spinner picker = new Spinner(c);
+        picker.setAdapter(new ArrayAdapter<>(c, android.R.layout.simple_spinner_dropdown_item, titles));
+        GradientDrawable spBg = new GradientDrawable();
+        spBg.setColor(C_CARD);
+        spBg.setCornerRadius(dp(c, 10));
+        spBg.setStroke(dp(c, 1), C_BORDER);
+        picker.setBackground(spBg);
+        picker.setPadding(dp(c, 8), dp(c, 4), dp(c, 8), dp(c, 4));
+        box.addView(picker, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(c, 40)));
+        box.addView(space(c, 8));
+
+        final ScrollView sv = new ScrollView(c);
+        HorizontalScrollView hv = new HorizontalScrollView(c);
+        hv.setFillViewport(true);
+        final TextView codeView = new TextView(c);
+        codeView.setText(fullCode);
+        codeView.setTypeface(Typeface.MONOSPACE);
+        codeView.setTextSize(10.5f);
+        codeView.setTextColor(C_INK);
+        codeView.setBackgroundColor(0xFFEEF3F2);
+        codeView.setPadding(dp(c, 10), dp(c, 10), dp(c, 10), dp(c, 10));
+        codeView.setHorizontallyScrolling(true);
+        codeView.setTextIsSelectable(true);
+        hv.addView(codeView);
+        sv.addView(hv);
+        box.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        picker.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+                codeView.setText(bodies.get(pos));
+                sv.scrollTo(0, 0);
+            }
+            public void onNothingSelected(AdapterView<?> parent) {}
+        });
+        return box;
+    }
+
+    private static LinearLayout card(Context c, int bg, int stroke) {
+        LinearLayout ll = new LinearLayout(c);
+        ll.setOrientation(LinearLayout.VERTICAL);
+        ll.setPadding(dp(c, 14), dp(c, 12), dp(c, 14), dp(c, 12));
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(bg);
+        d.setCornerRadius(dp(c, 14));
+        if (stroke != 0) d.setStroke(dp(c, 1), stroke);
+        ll.setBackground(d);
+        return ll;
+    }
+
+    private static TextView cardTitle(Context c, String text) {
+        TextView tv = new TextView(c);
+        tv.setText(text);
+        tv.setTextSize(13);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setTextColor(C_INK);
+        tv.setPadding(0, 0, 0, dp(c, 6));
+        return tv;
+    }
+
+    private static TextView badge(Context c, String text, int bg, int fg) {
+        TextView tv = new TextView(c);
+        tv.setText(text);
+        tv.setTextSize(11);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setTextColor(fg);
+        tv.setPadding(dp(c, 10), dp(c, 3), dp(c, 10), dp(c, 3));
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(bg);
+        d.setCornerRadius(dp(c, 99));
+        tv.setBackground(d);
+        return tv;
+    }
+
+    private static void addStepRow(Context c, LinearLayout parent, String num, String title, String desc) {
+        LinearLayout row = new LinearLayout(c);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(c, 4), 0, dp(c, 4));
+
+        TextView n = new TextView(c);
+        n.setText(num);
+        n.setTextSize(11.5f);
+        n.setTypeface(Typeface.DEFAULT_BOLD);
+        n.setTextColor(Color.WHITE);
+        n.setGravity(Gravity.CENTER);
+        GradientDrawable nb = new GradientDrawable();
+        nb.setColor(C_TEAL);
+        nb.setCornerRadius(dp(c, 99));
+        n.setBackground(nb);
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(dp(c, 22), dp(c, 22));
+        nlp.rightMargin = dp(c, 10);
+        row.addView(n, nlp);
+
+        LinearLayout texts = new LinearLayout(c);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        TextView t = new TextView(c);
+        t.setText(title);
+        t.setTextSize(12.5f);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setTextColor(C_INK);
+        texts.addView(t);
+
+        TextView d = new TextView(c);
+        d.setText(desc);
+        d.setTextSize(11.5f);
+        d.setTextColor(C_MUTED);
+        texts.addView(d);
+        row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        parent.addView(row);
+    }
+
+    private static void addFileRow(Context c, LinearLayout parent, String file, String desc) {
+        LinearLayout row = new LinearLayout(c);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(c, 3), 0, dp(c, 3));
+
+        TextView pill = new TextView(c);
+        pill.setText(file);
+        pill.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        pill.setTextSize(10.5f);
+        pill.setTextColor(C_TEAL_DARK);
+        pill.setPadding(dp(c, 7), dp(c, 2), dp(c, 7), dp(c, 2));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(C_OK_BG);
+        bg.setCornerRadius(dp(c, 6));
+        pill.setBackground(bg);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        plp.rightMargin = dp(c, 8);
+        row.addView(pill, plp);
+
+        TextView d = new TextView(c);
+        d.setText(desc);
+        d.setTextSize(11.5f);
+        d.setTextColor(C_MUTED);
+        row.addView(d, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        parent.addView(row);
+    }
+
+    private static void addSection(Context c, LinearLayout list, String title) {
+        TextView tv = new TextView(c);
+        tv.setText(title);
+        tv.setTextSize(11.5f);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setTextColor(C_TEAL);
+        tv.setPadding(dp(c, 2), dp(c, 10), 0, dp(c, 4));
+        list.addView(tv);
+    }
+
+    private static void addFormulaRow(final Context c, LinearLayout list, final String formula, String desc) {
+        LinearLayout row = new LinearLayout(c);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(c, 10), dp(c, 8), dp(c, 8), dp(c, 8));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(C_CARD);
+        bg.setCornerRadius(dp(c, 10));
+        bg.setStroke(dp(c, 1), C_BORDER);
+        row.setBackground(bg);
+
+        LinearLayout texts = new LinearLayout(c);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        TextView f = new TextView(c);
+        f.setText(formula);
+        f.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        f.setTextSize(12.5f);
+        f.setTextColor(C_TEAL_DARK);
+        texts.addView(f);
+
+        TextView d = new TextView(c);
+        d.setText(desc);
+        d.setTextSize(11.5f);
+        d.setTextColor(C_MUTED);
+        texts.addView(d);
+        row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button copy = new Button(c);
+        copy.setText(L.get(c, L.COPY));
+        copy.setAllCaps(false);
+        copy.setTextSize(11);
+        copy.setTypeface(Typeface.DEFAULT_BOLD);
+        copy.setTextColor(C_OK_FG);
+        copy.setMinHeight(dp(c, 32));
+        copy.setMinimumHeight(dp(c, 32));
+        copy.setMinWidth(0);
+        copy.setMinimumWidth(0);
+        copy.setPadding(dp(c, 10), dp(c, 4), dp(c, 10), dp(c, 4));
+        GradientDrawable cb = new GradientDrawable();
+        cb.setColor(C_OK_BG);
+        cb.setCornerRadius(dp(c, 99));
+        copy.setBackground(cb);
+        copy.setStateListAnimator(null);
+        copy.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { copyText(c, formula); }
+        });
+        row.addView(copy);
+
+        row.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { copyText(c, formula); }
+        });
+
+        list.addView(row);
+        list.addView(space(c, 6));
+    }
+
+    private static void copyText(Context c, String value) {
+        ClipboardManager cm = (ClipboardManager) c.getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText("KLWP", value));
+            Toast.makeText(c, L.get(c, L.COPIED) + ": " + value, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private static Button tabBtn(Context c, String label, boolean active) {
+        Button b = new Button(c);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextSize(12);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setMinHeight(dp(c, 36));
+        b.setMinimumHeight(dp(c, 36));
+        b.setPadding(dp(c, 8), dp(c, 6), dp(c, 8), dp(c, 6));
+        b.setStateListAnimator(null);
+        styleTab(c, b, active);
+        return b;
+    }
+
+    private static void styleTab(Context c, Button b, boolean active) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(active ? C_TEAL : C_SURFACE);
+        d.setCornerRadius(dp(c, 99));
+        if (!active) d.setStroke(dp(c, 1), C_BORDER);
+        b.setBackground(d);
+        b.setTextColor(active ? Color.WHITE : C_INK);
+    }
+
+    private static String asset(Context c, String name) throws IOException {
+        try (Scanner in = new Scanner(c.getAssets().open(name), "UTF-8")) {
+            return in.useDelimiter("\\A").hasNext() ? in.next() : "";
+        }
+    }
+
+    private static View space(Context c, int dpVal) {
+        View v = new View(c);
+        v.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(c, dpVal)));
+        return v;
+    }
+
+    private static View hSpace(Context c, int dpVal) {
+        View v = new View(c);
+        v.setLayoutParams(new LinearLayout.LayoutParams(dp(c, dpVal), 1));
+        return v;
+    }
+
+    private static int dp(Context c, int value) {
+        return Math.round(value * c.getResources().getDisplayMetrics().density);
+    }
+}
+
+════ RestrictedGuide.java ════
+package com.yenge.gonder;
+
+import android.app.AlertDialog;
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.provider.Settings;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+/** Visual step-by-step guide for Android 13+ "Restricted setting" on sideloaded APKs. */
+final class RestrictedGuide {
+    private static final int C_TEAL = 0xFF1F5C57;
+    private static final int C_GOLD = 0xFFF2C14E;
+    private static final int C_INK = 0xFF132624;
+    private static final int C_MUTED = 0xFF526663;
+    private static final int C_CARD = 0xFFF4F7F6;
+    private static final int C_BORDER = 0xFFD8E3E0;
+    private static final int C_WARN = 0xFF8E3B2E;
+
+    private RestrictedGuide() {}
+
+    static void show(final Context c) {
+        final boolean tr = L.current(c) == 1;
+        LinearLayout wrap = new LinearLayout(c);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setPadding(dp(c, 16), dp(c, 10), dp(c, 16), dp(c, 6));
+
+        ScrollView scroll = new ScrollView(c);
+        LinearLayout list = new LinearLayout(c);
+        list.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(list);
+
+        addStep(c, list, "1",
+            tr ? "Listeden Yenge Sender'ı seç ve açmayı dene" : "Pick Yenge Sender and try turning it on",
+            tr ? "Kullanım erişimi açıldığında önce bu uygulamaya dokunup anahtara bas."
+               : "When Usage Access opens, tap Yenge Sender and toggle the switch.",
+            new StepGraphic(c, 1, tr));
+
+        addStep(c, list, "2",
+            tr ? "Kısıtlanmış ayar uyarısı çıkacak" : "Android shows a Restricted setting warning",
+            tr ? "Play Store dışı kurulumlarda Android 13+ bu uyarıyı çıkarır. Tamam deyip geri dön."
+               : "Android 13+ shows this for sideloaded APKs. Tap OK and come back here.",
+            new StepGraphic(c, 2, tr));
+
+        addStep(c, list, "3",
+            tr ? "Uygulama hakkında > sağ üst üç nokta (⋮)" : "App info > top-right three dots (⋮)",
+            tr ? "Aşağıdaki \"Uygulama bilgileri\" düğmesine bas, sağ üstteki ⋮ menüsünden \"Kısıtlanmış ayarlara izin ver\" seçeneğine dokun."
+               : "Tap \"Open App Info\" below, tap the ⋮ menu at top-right, and choose \"Allow restricted settings\".",
+            new StepGraphic(c, 3, tr));
+
+        addStep(c, list, "4",
+            tr ? "Geri gel ve kullanım iznini aç" : "Come back and enable Usage Access",
+            tr ? "Sonra \"Kullanım iznine git\" düğmesine basıp Yenge Sender anahtarını aç."
+               : "Then tap \"Open Usage Access\" and turn on the Yenge Sender switch.",
+            new StepGraphic(c, 4, tr));
+
+        int maxH = Math.round(c.getResources().getDisplayMetrics().heightPixels * 0.54f);
+        wrap.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxH));
+        wrap.addView(space(c, 10));
+
+        final AlertDialog[] holder = new AlertDialog[1];
+
+        Button appInfoBtn = actionBtn(c, tr ? "Uygulama bilgilerini aç (⋮)" : "Open App Info (⋮)", C_GOLD, C_INK, 0);
+        appInfoBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + c.getPackageName()));
+                c.startActivity(i);
+            }
+        });
+        wrap.addView(appInfoBtn);
+        wrap.addView(space(c, 8));
+
+        Button usageBtn = actionBtn(c, tr ? "Kullanım iznine git" : "Open Usage Access", C_TEAL, Color.WHITE, 0);
+        usageBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                c.startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS));
+                if (holder[0] != null) holder[0].dismiss();
+            }
+        });
+        wrap.addView(usageBtn);
+
+        holder[0] = new AlertDialog.Builder(c)
+            .setTitle(tr ? "Kullanım izni & Kısıtlanmış ayarlar" : "Usage Access & Restricted settings")
+            .setView(wrap)
+            .setPositiveButton(L.get(c, L.CLOSE), null)
+            .show();
+    }
+
+    private static void addStep(Context c, LinearLayout parent, String num, String title, String desc, View graphic) {
+        LinearLayout card = new LinearLayout(c);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(c, 12), dp(c, 10), dp(c, 12), dp(c, 10));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(C_CARD);
+        bg.setCornerRadius(dp(c, 12));
+        bg.setStroke(dp(c, 1), C_BORDER);
+        card.setBackground(bg);
+
+        LinearLayout head = new LinearLayout(c);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView badge = new TextView(c);
+        badge.setText(num);
+        badge.setTextSize(12);
+        badge.setTypeface(Typeface.DEFAULT_BOLD);
+        badge.setTextColor(Color.WHITE);
+        badge.setGravity(Gravity.CENTER);
+        GradientDrawable nb = new GradientDrawable();
+        nb.setColor(C_TEAL);
+        nb.setCornerRadius(dp(c, 99));
+        badge.setBackground(nb);
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(dp(c, 24), dp(c, 24));
+        nlp.rightMargin = dp(c, 8);
+        head.addView(badge, nlp);
+
+        TextView t = new TextView(c);
+        t.setText(title);
+        t.setTextSize(13.5f);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setTextColor(C_INK);
+        head.addView(t);
+        card.addView(head);
+
+        TextView d = new TextView(c);
+        d.setText(desc);
+        d.setTextSize(12);
+        d.setTextColor(C_MUTED);
+        d.setPadding(dp(c, 32), dp(c, 3), 0, dp(c, 8));
+        card.addView(d);
+
+        card.addView(graphic, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(c, 68)));
+        parent.addView(card);
+        parent.addView(space(c, 8));
+    }
+
+    /** Crisp vector-drawn mini UI preview per step (no PNG bloat). */
+    private static final class StepGraphic extends View {
+        private final int step;
+        private final boolean tr;
+        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        StepGraphic(Context c, int step, boolean tr) {
+            super(c);
+            this.step = step;
+            this.tr = tr;
+        }
+
+        @Override protected void onDraw(Canvas cv) {
+            float d = getResources().getDisplayMetrics().density;
+            float w = getWidth(), h = getHeight();
+
+            p.setColor(Color.WHITE);
+            cv.drawRoundRect(new RectF(0, 0, w, h), 10 * d, 10 * d, p);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(1 * d);
+            p.setColor(C_BORDER);
+            cv.drawRoundRect(new RectF(0.5f * d, 0.5f * d, w - 0.5f * d, h - 0.5f * d), 10 * d, 10 * d, p);
+            p.setStyle(Paint.Style.FILL);
+
+            if (step == 1) {
+                p.setColor(C_TEAL);
+                cv.drawCircle(24 * d, h / 2f, 12 * d, p);
+                p.setColor(C_GOLD);
+                cv.drawCircle(24 * d, h / 2f, 4 * d, p);
+                p.setColor(C_INK);
+                p.setTextSize(12.5f * d);
+                p.setTypeface(Typeface.DEFAULT_BOLD);
+                cv.drawText("Yenge Sender", 46 * d, h / 2f + 4 * d, p);
+                // Toggle track (off -> highlight)
+                float tx = w - 58 * d, ty = h / 2f - 11 * d;
+                p.setColor(0xFFDDE6E4);
+                cv.drawRoundRect(new RectF(tx, ty, tx + 42 * d, ty + 22 * d), 11 * d, 11 * d, p);
+                p.setColor(C_TEAL);
+                cv.drawCircle(tx + 11 * d, ty + 11 * d, 8 * d, p);
+            } else if (step == 2) {
+                p.setColor(0xFFFAEAE7);
+                cv.drawRoundRect(new RectF(10 * d, 10 * d, w - 10 * d, h - 10 * d), 8 * d, 8 * d, p);
+                p.setColor(C_WARN);
+                p.setTextSize(12 * d);
+                p.setTypeface(Typeface.DEFAULT_BOLD);
+                cv.drawText(tr ? "⚠ Kısıtlanmış ayar" : "⚠ Restricted setting", 22 * d, 30 * d, p);
+                p.setColor(C_MUTED);
+                p.setTextSize(10.5f * d);
+                p.setTypeface(Typeface.DEFAULT);
+                cv.drawText(tr ? "Güvenlik için bu ayar şu an kullanılamıyor."
+                               : "For your security, this setting is unavailable.", 22 * d, 48 * d, p);
+            } else if (step == 3) {
+                // App info top bar + circled three-dot menu + dropdown
+                p.setColor(C_INK);
+                p.setTextSize(12 * d);
+                p.setTypeface(Typeface.DEFAULT_BOLD);
+                cv.drawText(tr ? "Uygulama bilgileri" : "App info", 14 * d, 24 * d, p);
+
+                float mx = w - 22 * d;
+                p.setColor(C_GOLD);
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(2 * d);
+                cv.drawCircle(mx, 19 * d, 13 * d, p);
+                p.setStyle(Paint.Style.FILL);
+                p.setColor(C_INK);
+                cv.drawCircle(mx, 13 * d, 2 * d, p);
+                cv.drawCircle(mx, 19 * d, 2 * d, p);
+                cv.drawCircle(mx, 25 * d, 2 * d, p);
+
+                // Dropdown item pointing under three dots
+                RectF menu = new RectF(w - 208 * d, 34 * d, w - 10 * d, h - 6 * d);
+                p.setColor(C_TEAL);
+                cv.drawRoundRect(menu, 6 * d, 6 * d, p);
+                p.setColor(Color.WHITE);
+                p.setTextSize(10.5f * d);
+                p.setTypeface(Typeface.DEFAULT_BOLD);
+                cv.drawText(tr ? "Kısıtlanmış ayarlara izin ver" : "Allow restricted settings",
+                    menu.left + 10 * d, menu.centerY() + 3.5f * d, p);
+            } else {
+                p.setColor(C_TEAL);
+                cv.drawCircle(24 * d, h / 2f, 12 * d, p);
+                p.setColor(C_GOLD);
+                cv.drawCircle(24 * d, h / 2f, 4 * d, p);
+                p.setColor(C_INK);
+                p.setTextSize(12.5f * d);
+                p.setTypeface(Typeface.DEFAULT_BOLD);
+                cv.drawText("Yenge Sender", 46 * d, h / 2f + 4 * d, p);
+                // Toggle ON
+                float tx = w - 58 * d, ty = h / 2f - 11 * d;
+                p.setColor(C_TEAL);
+                cv.drawRoundRect(new RectF(tx, ty, tx + 42 * d, ty + 22 * d), 11 * d, 11 * d, p);
+                p.setColor(C_GOLD);
+                cv.drawCircle(tx + 31 * d, ty + 11 * d, 8 * d, p);
+            }
+        }
+    }
+
+    private static Button actionBtn(Context c, String label, int bg, int fg, int stroke) {
+        Button b = new Button(c);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextSize(13.5f);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setTextColor(fg);
+        b.setMinHeight(dp(c, 44));
+        b.setPadding(dp(c, 12), dp(c, 8), dp(c, 12), dp(c, 8));
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(bg);
+        d.setCornerRadius(dp(c, 12));
+        if (stroke != 0) d.setStroke(dp(c, 1), stroke);
+        b.setBackground(d);
+        b.setStateListAnimator(null);
+        return b;
+    }
+
+    private static View space(Context c, int dpVal) {
+        View v = new View(c);
+        v.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(c, dpVal)));
+        return v;
+    }
+
+    private static int dp(Context c, int value) {
+        return Math.round(value * c.getResources().getDisplayMetrics().density);
+    }
+}
+
+════ IconTile.java ════
+package com.yenge.gonder;
+
+import android.app.PendingIntent;
+import android.content.Intent;
+import android.os.Build;
+import android.service.quicksettings.Tile;
+import android.service.quicksettings.TileService;
+
+/** Quick Settings tile so the app stays one tap away even if the launcher icon is hidden. */
+public class IconTile extends TileService {
+    @Override public void onStartListening() {
+        Tile tile = getQsTile();
+        if (tile == null) return;
+        tile.setLabel("Yenge Sender");
+        tile.setState(Tile.STATE_INACTIVE);
+        tile.updateTile();
+    }
+
+    @Override public void onClick() {
+        Intent open = new Intent(this, Main.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        if (Build.VERSION.SDK_INT >= 34) {
+            PendingIntent pi = PendingIntent.getActivity(this, 1, open,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            startActivityAndCollapse(pi);
+        } else {
+            startActivityAndCollapse(open);
+        }
+    }
+}
+
+════ L.java ════
+package com.yenge.gonder;
+
+import android.content.Context;
+
+/** In-app languages; English is the default regardless of the system language. */
+final class L {
+    static final String[] NAMES = {"English", "Türkçe", "Deutsch", "Español",
+        "Nederlands", "Français", "Italiano", "Português", "Polski", "Svenska", "Azərbaycanca", "Bahasa Indonesia", "Русский", "Українська", "العربية", "日本語", "简体中文", "한국어",
+        "हिन्दी", "বাংলা", "اردو", "Bahasa Melayu", "فارسی", "Tiếng Việt", "ไทย", "Filipino", "Kiswahili", "தமிழ்", "తెలుగు", "मराठी", "ਪੰਜਾਬੀ", "עברית", "Ελληνικά", "Čeština", "Română", "Magyar", "Dansk", "Suomi", "Norsk", "Hausa"};
+    static final int GRANT = 0, SEND = 1, ICON = 2, GUIDE = 3, LANG = 4, CLOSE = 5, NODATA = 6, SENT = 7,
+        SHOWN = 8, HIDDEN = 9, FAIL = 10, HELP = 11, H = 12, M = 13;
+    private static final String[][] TEXT = {
+        {"Grant usage access", "Send now", "Hide / show icon", "Code guide", "Language", "Close",
+         "No data. Check usage access.", "Sent: ", "Icon visible", "Icon hidden", "Could not open the guide", "KLWP formula:", "h", "m"},
+        {"Kullanım iznini aç", "Şimdi gönder", "Simgeyi gizle / göster", "Kod rehberi", "Dil", "Kapat",
+         "Veri yok. Kullanım iznini kontrol et.", "Gönderildi: ", "Simge açık", "Simge gizlendi", "Rehber açılamadı", "KLWP formülü:", "sa", "dk"},
+        {"Nutzungszugriff erlauben", "Jetzt senden", "Symbol aus-/einblenden", "Code-Anleitung", "Sprache", "Schließen",
+         "Keine Daten. Nutzungszugriff prüfen.", "Gesendet: ", "Symbol sichtbar", "Symbol ausgeblendet", "Anleitung nicht lesbar", "KLWP-Formel:", "Std", "Min"},
+        {"Permitir acceso de uso", "Enviar ahora", "Ocultar / mostrar icono", "Guía del código", "Idioma", "Cerrar",
+         "Sin datos. Revisa el acceso de uso.", "Enviado: ", "Icono visible", "Icono oculto", "No se pudo abrir la guía", "Fórmula KLWP:", "h", "min"},
+        {"Gebruikstoegang geven", "Nu verzenden", "Pictogram verbergen / tonen", "Codegids", "Taal", "Sluiten", "Geen gegevens. Controleer de gebruikstoegang.", "Verzonden: ", "Pictogram zichtbaar", "Pictogram verborgen", "Gids kan niet worden geopend", "KLWP-formule:", "u", "min"},
+        {"Autoriser l'accès à l'utilisation", "Envoyer", "Masquer / afficher l'icône", "Guide du code", "Langue", "Fermer", "Aucune donnée. Vérifiez l'accès.", "Envoyé : ", "Icône visible", "Icône masquée", "Impossible d'ouvrir le guide", "Formule KLWP :", "h", "min"},
+        {"Consenti accesso ai dati di utilizzo", "Invia ora", "Nascondi / mostra icona", "Guida al codice", "Lingua", "Chiudi", "Nessun dato. Controlla l'accesso.", "Inviato: ", "Icona visibile", "Icona nascosta", "Impossibile aprire la guida", "Formula KLWP:", "h", "min"},
+        {"Conceder acesso de uso", "Enviar agora", "Ocultar / mostrar ícone", "Guia do código", "Idioma", "Fechar", "Sem dados. Verifique o acesso.", "Enviado: ", "Ícone visível", "Ícone oculto", "Não foi possível abrir o guia", "Fórmula KLWP:", "h", "min"},
+        {"Przyznaj dostęp do danych użycia", "Wyślij teraz", "Ukryj / pokaż ikonę", "Przewodnik po kodzie", "Język", "Zamknij", "Brak danych. Sprawdź dostęp.", "Wysłano: ", "Ikona widoczna", "Ikona ukryta", "Nie można otworzyć przewodnika", "Formuła KLWP:", "godz.", "min"},
+        {"Ge användningsåtkomst", "Skicka nu", "Dölj / visa ikon", "Kodguide", "Språk", "Stäng", "Inga data. Kontrollera åtkomsten.", "Skickat: ", "Ikonen visas", "Ikonen dold", "Kunde inte öppna guiden", "KLWP-formel:", "tim", "min"},
+        {"İstifadə icazəsi ver", "İndi göndər", "Nişanı gizlət / göstər", "Kod bələdçisi", "Dil", "Bağla", "Məlumat yoxdur. İcazəni yoxlayın.", "Göndərildi: ", "Nişan görünür", "Nişan gizlədildi", "Bələdçi açılmadı", "KLWP düsturu:", "saat", "dəq"},
+        {"Beri akses penggunaan", "Kirim sekarang", "Sembunyikan / tampilkan ikon", "Panduan kode", "Bahasa", "Tutup", "Tidak ada data. Periksa akses.", "Terkirim: ", "Ikon terlihat", "Ikon disembunyikan", "Panduan tidak bisa dibuka", "Rumus KLWP:", "jam", "mnt"},
+        {"Разрешить доступ к статистике", "Отправить", "Скрыть / показать значок", "Руководство по коду", "Язык", "Закрыть", "Нет данных. Проверьте доступ.", "Отправлено: ", "Значок виден", "Значок скрыт", "Не удалось открыть руководство", "Формула KLWP:", "ч", "мин"},
+        {"Надати доступ до статистики", "Надіслати", "Сховати / показати значок", "Посібник з коду", "Мова", "Закрити", "Немає даних. Перевірте доступ.", "Надіслано: ", "Значок видимий", "Значок сховано", "Не вдалося відкрити посібник", "Формула KLWP:", "год", "хв"},
+        {"منح إذن الاستخدام", "أرسل الآن", "إخفاء / إظهار الأيقونة", "دليل الشيفرة", "اللغة", "إغلاق", "لا توجد بيانات. تحقق من الإذن.", "تم الإرسال: ", "الأيقونة ظاهرة", "الأيقونة مخفية", "تعذر فتح الدليل", "صيغة KLWP:", "س", "د"},
+        {"使用状況へのアクセスを許可", "今すぐ送信", "アイコンを隠す／表示", "コードガイド", "言語", "閉じる", "データがありません。権限を確認してください。", "送信しました: ", "アイコン表示中", "アイコンを隠しました", "ガイドを開けません", "KLWPの数式:", "時間", "分"},
+        {"授予使用情况访问权限", "立即发送", "隐藏/显示图标", "代码指南", "语言", "关闭", "没有数据，请检查权限。", "已发送：", "图标已显示", "图标已隐藏", "无法打开指南", "KLWP 公式：", "小时", "分钟"},
+        {"사용 기록 접근 허용", "지금 보내기", "아이콘 숨기기 / 표시", "코드 안내", "언어", "닫기", "데이터가 없습니다. 권한을 확인하세요.", "전송됨: ", "아이콘 표시됨", "아이콘 숨김", "안내를 열 수 없습니다", "KLWP 수식:", "시간", "분"},
+        {"उपयोग की अनुमति दें", "अभी भेजें", "आइकन छिपाएँ / दिखाएँ", "कोड गाइड", "भाषा", "बंद करें", "डेटा नहीं। अनुमति जाँचें।", "भेजा गया: ", "आइकन दिख रहा है", "आइकन छिपा है", "गाइड नहीं खुली", "KLWP सूत्र:", "घं", "मि"},
+        {"ব্যবহারের অনুমতি দিন", "এখন পাঠান", "আইকন লুকান / দেখান", "কোড গাইড", "ভাষা", "বন্ধ", "তথ্য নেই। অনুমতি দেখুন।", "পাঠানো হয়েছে: ", "আইকন দৃশ্যমান", "আইকন লুকানো", "গাইড খোলা যায়নি", "KLWP সূত্র:", "ঘ", "মি"},
+        {"استعمال کی اجازت دیں", "ابھی بھیجیں", "آئیکن چھپائیں / دکھائیں", "کوڈ گائیڈ", "زبان", "بند کریں", "ڈیٹا نہیں۔ اجازت دیکھیں۔", "بھیج دیا: ", "آئیکن ظاہر ہے", "آئیکن پوشیدہ ہے", "گائیڈ نہیں کھلی", "KLWP فارمولا:", "گھنٹے", "منٹ"},
+        {"Beri akses penggunaan", "Hantar sekarang", "Sembunyi / tunjuk ikon", "Panduan kod", "Bahasa", "Tutup", "Tiada data. Semak akses.", "Dihantar: ", "Ikon kelihatan", "Ikon tersembunyi", "Panduan tidak dapat dibuka", "Formula KLWP:", "j", "min"},
+        {"اجازه دسترسی به مصرف", "ارسال", "پنهان / نمایش نماد", "راهنمای کد", "زبان", "بستن", "داده‌ای نیست. دسترسی را بررسی کنید.", "ارسال شد: ", "نماد نمایان است", "نماد پنهان شد", "راهنما باز نشد", "فرمول KLWP:", "ساعت", "دقیقه"},
+        {"Cấp quyền truy cập sử dụng", "Gửi ngay", "Ẩn / hiện biểu tượng", "Hướng dẫn mã", "Ngôn ngữ", "Đóng", "Không có dữ liệu. Kiểm tra quyền.", "Đã gửi: ", "Biểu tượng đang hiện", "Đã ẩn biểu tượng", "Không mở được hướng dẫn", "Công thức KLWP:", "giờ", "phút"},
+        {"อนุญาตการเข้าถึงการใช้งาน", "ส่งเลย", "ซ่อน / แสดงไอคอน", "คู่มือโค้ด", "ภาษา", "ปิด", "ไม่มีข้อมูล ตรวจสอบสิทธิ์", "ส่งแล้ว: ", "แสดงไอคอนอยู่", "ซ่อนไอคอนแล้ว", "เปิดคู่มือไม่ได้", "สูตร KLWP:", "ชม.", "นาที"},
+        {"Payagan ang access sa paggamit", "Ipadala", "Itago / ipakita ang icon", "Gabay sa code", "Wika", "Isara", "Walang data. Suriin ang access.", "Naipadala: ", "Kita ang icon", "Nakatago ang icon", "Hindi mabuksan ang gabay", "Pormula ng KLWP:", "oras", "min"},
+        {"Ruhusu ufikiaji wa matumizi", "Tuma sasa", "Ficha / onyesha aikoni", "Mwongozo wa msimbo", "Lugha", "Funga", "Hakuna data. Angalia ruhusa.", "Imetumwa: ", "Aikoni inaonekana", "Aikoni imefichwa", "Mwongozo haukufunguka", "Fomula ya KLWP:", "saa", "dak"},
+        {"பயன்பாட்டு அணுகலை வழங்கு", "இப்போது அனுப்பு", "ஐகானை மறை / காட்டு", "குறியீட்டு வழிகாட்டி", "மொழி", "மூடு", "தரவு இல்லை. அனுமதியைப் பார்க்கவும்.", "அனுப்பப்பட்டது: ", "ஐகான் தெரிகிறது", "ஐகான் மறைந்தது", "வழிகாட்டி திறக்கவில்லை", "KLWP சூத்திரம்:", "மணி", "நிமி"},
+        {"వినియోగ అనుమతి ఇవ్వండి", "ఇప్పుడు పంపు", "ఐకాన్ దాచు / చూపు", "కోడ్ గైడ్", "భాష", "మూసివేయి", "డేటా లేదు. అనుమతి చూడండి.", "పంపబడింది: ", "ఐకాన్ కనిపిస్తోంది", "ఐకాన్ దాచబడింది", "గైడ్ తెరవలేకపోయాం", "KLWP ఫార్ములా:", "గం", "ని"},
+        {"वापर परवानगी द्या", "आता पाठवा", "आयकॉन लपवा / दाखवा", "कोड मार्गदर्शक", "भाषा", "बंद करा", "डेटा नाही. परवानगी तपासा.", "पाठवले: ", "आयकॉन दिसत आहे", "आयकॉन लपवले", "मार्गदर्शक उघडला नाही", "KLWP सूत्र:", "ता", "मि"},
+        {"ਵਰਤੋਂ ਦੀ ਇਜਾਜ਼ਤ ਦਿਓ", "ਹੁਣੇ ਭੇਜੋ", "ਆਈਕਨ ਲੁਕਾਓ / ਦਿਖਾਓ", "ਕੋਡ ਗਾਈਡ", "ਭਾਸ਼ਾ", "ਬੰਦ ਕਰੋ", "ਡਾਟਾ ਨਹੀਂ। ਇਜਾਜ਼ਤ ਜਾਂਚੋ।", "ਭੇਜਿਆ: ", "ਆਈਕਨ ਦਿਸਦਾ ਹੈ", "ਆਈਕਨ ਲੁਕਿਆ ਹੈ", "ਗਾਈਡ ਨਹੀਂ ਖੁੱਲ੍ਹੀ", "KLWP ਫਾਰਮੂਲਾ:", "ਘੰ", "ਮਿੰ"},
+        {"אישור גישה לנתוני שימוש", "שליחה", "הסתרת / הצגת הסמל", "מדריך קוד", "שפה", "סגירה", "אין נתונים. בדקו את ההרשאה.", "נשלח: ", "הסמל מוצג", "הסמל מוסתר", "לא ניתן לפתוח את המדריך", "נוסחת KLWP:", "ש'", "דק'"},
+        {"Πρόσβαση στη χρήση", "Αποστολή τώρα", "Απόκρυψη / εμφάνιση εικονιδίου", "Οδηγός κώδικα", "Γλώσσα", "Κλείσιμο", "Χωρίς δεδομένα. Ελέγξτε την πρόσβαση.", "Στάλθηκε: ", "Το εικονίδιο φαίνεται", "Το εικονίδιο κρύφτηκε", "Ο οδηγός δεν άνοιξε", "Τύπος KLWP:", "ώ", "λ"},
+        {"Povolit přístup k využití", "Odeslat", "Skrýt / zobrazit ikonu", "Průvodce kódem", "Jazyk", "Zavřít", "Žádná data. Zkontrolujte přístup.", "Odesláno: ", "Ikona je viditelná", "Ikona je skrytá", "Průvodce nelze otevřít", "Vzorec KLWP:", "h", "min"},
+        {"Permite accesul la utilizare", "Trimite acum", "Ascunde / arată pictograma", "Ghidul codului", "Limbă", "Închide", "Fără date. Verifică accesul.", "Trimis: ", "Pictogramă vizibilă", "Pictogramă ascunsă", "Ghidul nu s-a deschis", "Formula KLWP:", "h", "min"},
+        {"Használati hozzáférés megadása", "Küldés most", "Ikon elrejtése / mutatása", "Kódútmutató", "Nyelv", "Bezárás", "Nincs adat. Ellenőrizd a hozzáférést.", "Elküldve: ", "Az ikon látható", "Az ikon rejtve", "Az útmutató nem nyílt meg", "KLWP-képlet:", "ó", "p"},
+        {"Giv adgang til brugsdata", "Send nu", "Skjul / vis ikon", "Kodeguide", "Sprog", "Luk", "Ingen data. Tjek adgangen.", "Sendt: ", "Ikonet vises", "Ikonet er skjult", "Guiden kunne ikke åbnes", "KLWP-formel:", "t", "min"},
+        {"Salli käyttötietojen luku", "Lähetä nyt", "Piilota / näytä kuvake", "Koodiopas", "Kieli", "Sulje", "Ei tietoja. Tarkista käyttöoikeus.", "Lähetetty: ", "Kuvake näkyvissä", "Kuvake piilotettu", "Opasta ei voitu avata", "KLWP-kaava:", "t", "min"},
+        {"Gi tilgang til bruksdata", "Send nå", "Skjul / vis ikon", "Kodeguide", "Språk", "Lukk", "Ingen data. Sjekk tilgangen.", "Sendt: ", "Ikonet vises", "Ikonet er skjult", "Kunne ikke åpne guiden", "KLWP-formel:", "t", "min"},
+        {"Ba da izinin amfani", "Aika yanzu", "Ɓoye / nuna alama", "Jagorar lamba", "Harshe", "Rufe", "Babu bayanai. Duba izini.", "An aika: ", "Alamar na bayyane", "An ɓoye alamar", "An kasa buɗe jagora", "Dabarar KLWP:", "sa'a", "min"}
+    };
+    static final int ACCESS_OK = 100, ACCESS_NO = 101, TODAY = 102, LAST_SENT = 103, EMPTY_APPS = 104,
+        COPY = 105, COPIED = 106, TAB_GUIDE = 107, TAB_SOURCE = 108, TOP_APPS = 109,
+        HIDE_ICON = 110, SHOW_ICON = 111, ICON_HINT_TITLE = 112, ICON_HINT_BODY = 113,
+        HIDE_CONFIRM = 114, CANCEL = 115, COPY_OPEN = 116, NEED_ACCESS_HINT = 117;
+
+    private static final String[] EXTRA_EN = {
+        "Usage access ready",
+        "Usage access required",
+        "Today's screen time",
+        "Updated",
+        "No foreground usage recorded yet today.",
+        "Copy",
+        "Copied",
+        "Guide",
+        "Source code",
+        "Top apps today",
+        "Icon style (Yenge / Subtle)",
+        "Icon style (Subtle active)",
+        "Choose launcher icon",
+        "You can always reopen Yenge Sender in three ways:\n• Quick Settings tile: add \"Yenge Sender\"\n• Settings > Apps > Yenge Sender > Open\n• KLWP/KWGT/KLCK launch component: com.yenge.gonder/.Main",
+        "Apply",
+        "Cancel",
+        "Copy open path",
+        "Turn on Usage Access for Yenge Sender in system settings, then return here."
+    };
+
+    private static final String[] EXTRA_TR = {
+        "Kullanım izni açık",
+        "Kullanım izni gerekli",
+        "Bugünkü ekran süresi",
+        "Güncellendi",
+        "Bugün henüz kayıtlı ekran kullanımı yok.",
+        "Kopyala",
+        "Kopyalandı",
+        "Rehber",
+        "Kaynak kodu",
+        "Bugün en çok kullanılanlar",
+        "Simge stili (Yenge / Sade)",
+        "Simge stili (Sade aktif)",
+        "Başlatıcı simgesini seç",
+        "Yenge Sender'ı üç yoldan her zaman yeniden açabilirsin:\n• Hızlı Ayarlar kutucuğu: \"Yenge Sender\" ekle\n• Ayarlar > Uygulamalar > Yenge Sender > Aç\n• KLWP/KWGT/KLCK açma yolu: com.yenge.gonder/.Main",
+        "Uygula",
+        "Vazgeç",
+        "Açma yolunu kopyala",
+        "Sistem ayarlarından Yenge Sender için Kullanım Erişimi iznini açıp geri dön."
+    };
+
+    static int current(Context c) {
+        int i = c.getSharedPreferences("p", 0).getInt("lang", 0);
+        return (i >= 0 && i < TEXT.length) ? i : 0;
+    }
+    static void set(Context c, int lang) { c.getSharedPreferences("p", 0).edit().putInt("lang", lang).apply(); }
+    static String get(Context c, int id) {
+        int cur = current(c);
+        if (id >= 100) {
+            int idx = id - 100;
+            return (cur == 1 ? EXTRA_TR : EXTRA_EN)[idx];
+        }
+        return TEXT[cur][id];
+    }
+}
+
+════ AndroidManifest.xml ════
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+  <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions"/>
+  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+  <uses-permission android:name="android.permission.USE_EXACT_ALARM"/>
+  <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32"/>
+  <queries>
+    <package android:name="org.kustom.wallpaper"/>
+    <package android:name="org.kustom.widget"/>
+    <package android:name="org.kustom.lockscreen"/>
+    <intent><action android:name="android.intent.action.MAIN"/></intent>
+  </queries>
+  <application android:label="Yenge Sender" android:icon="@drawable/ic" android:allowBackup="false">
+    <service android:name="com.itsaky.androidide.logsender.LogSenderService" tools:node="remove"/>
+    <activity android:name=".Main" android:exported="true" android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN"/>
+        <category android:name="android.intent.category.INFO"/>
+      </intent-filter>
+      <intent-filter>
+        <action android:name="android.intent.action.APPLICATION_PREFERENCES"/>
+        <category android:name="android.intent.category.DEFAULT"/>
+      </intent-filter>
+    </activity>
+    <activity-alias android:name=".Icon" android:targetActivity=".Main" android:exported="true" android:enabled="true"
+                    android:icon="@drawable/ic" android:label="Yenge Sender">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN"/>
+        <category android:name="android.intent.category.LAUNCHER"/>
+      </intent-filter>
+    </activity-alias>
+    <activity-alias android:name=".IconSubtle" android:targetActivity=".Main" android:exported="true" android:enabled="false"
+                    android:icon="@drawable/ic_subtle" android:label="Usage Sync">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN"/>
+        <category android:name="android.intent.category.LAUNCHER"/>
+      </intent-filter>
+    </activity-alias>
+    <service android:name=".IconTile" android:exported="true" android:icon="@drawable/ic" android:label="Yenge Sender"
+             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+      <intent-filter>
+        <action android:name="android.service.quicksettings.action.QS_TILE"/>
+      </intent-filter>
+    </service>
+    <provider android:name=".IconProvider" android:authorities="com.yenge.gonder.icons"
+              android:exported="true" android:grantUriPermissions="true"/>
+    <receiver android:name=".Send" android:exported="false">
+      <intent-filter>
+        <action android:name="android.intent.action.BOOT_COMPLETED"/>
+        <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+      </intent-filter>
+    </receiver>
+  </application>
+</manifest>
+
+════ ic.xml ════
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
+  <path android:fillColor="#1F5C57" android:pathData="M24,2a22,22 0,1 0,0.1 0z"/>
+  <path android:fillColor="#F2C14E" android:pathData="M14,14L36,24L14,34L19,24z"/>
+</vector>
+
+════ ic_subtle.xml ════
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
+  <path android:fillColor="#DCE3E2" android:pathData="M24,4a20,20 0,1 0,0.1 0z"/>
+  <path android:fillColor="#6B7E7B" android:pathData="M24,18a6,6 0,1 0,0.1 0z"/>
+</vector>
+
+════ app/build.gradle.kts ════
+plugins { id("com.android.application") }
+android {
+    namespace = "com.yenge.gonder"
+    compileSdk = 35
+    defaultConfig { minSdk = 26; targetSdk = 34; versionCode = 16; versionName = "2.5" }
+    signingConfigs { getByName("debug") { storeFile = file("gonder.p12"); storeType = "pkcs12"; storePassword = "gonder123"; keyAlias = "gonder"; keyPassword = "gonder123" } }
+    buildTypes { getByName("release") { signingConfig = signingConfigs.getByName("debug") } }
+}
+
+════ build.gradle.kts ════
+plugins { id("com.android.application") version "8.7.3" apply false }
+
+════ settings.gradle.kts ════
+pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+include(":app")

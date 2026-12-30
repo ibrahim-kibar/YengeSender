@@ -1,0 +1,71 @@
+WHAT IT DOES
+Reads today's screen time and sends it to Kustom apps every 5 minutes.
+No internet. Only small PNG icon and chart files stay in the app's private folder.
+
+COMPATIBLE APPS
+KLWP • KWGT • KLCK (same formulas work in all three)
+
+
+SETUP IN 3 STEPS
+
+1. Tap "Grant usage access", follow the guide, and turn access on.
+2. Come back and tap "Send now".
+3. Paste any formula below into a text (or image) item in KLWP, KWGT, or KLCK.
+
+
+GENERAL FORMULAS
+
+$br(yenge, total)$       Total time (e.g. 2 h 15 m)
+$br(yenge, min)$         Total minutes (e.g. 135)
+$br(yenge, hr)$          Hours part (e.g. 2)
+$br(yenge, rm)$          Remaining minutes (e.g. 15)
+$br(yenge, pct)$         Percent of 24h (e.g. 9)
+$br(yenge, apps)$        Distinct apps used today
+$br(yenge, unlocks)$     Approximate unlocks today
+$br(yenge, first)$       First usage time (HH:mm)
+$br(yenge, last)$        Most recent usage time (HH:mm)
+$br(yenge, time)$        Last update time (HH:mm)
+$br(yenge, date)$        Date (YYYY-MM-DD)
+$br(yenge, day)$         Day name
+
+#1 APP SHORTCUTS
+$br(yenge, top)$         App name
+$br(yenge, top_t)$       Formatted time (e.g. 54 m)
+$br(yenge, top_pct)$     Share (%)
+$br(yenge, top_pkg)$     Package name
+
+
+TOP 10 APPS (replace 3 with 1–10)
+
+$br(yenge, 3app)$        3rd app name
+$br(yenge, 3t)$          Time (e.g. 28 m)
+$br(yenge, 3m)$          Minutes (e.g. 28)
+$br(yenge, 3h)$          Hours part
+$br(yenge, 3rm)$         Remaining minutes
+$br(yenge, 3pct)$        Share of total (%)
+$br(yenge, 3pkg)$        Package name
+
+
+PNG IMAGE FORMULAS (Kustom > Image > Bitmap)
+
+$br(yenge, 1png)$        1st app PNG icon (96x96)
+$br(yenge, 3png)$        3rd app PNG icon (96x96)
+$br(yenge, chart)$       Top 5 bar chart card (640x300)
+
+
+ICON STYLE
+
+Android 10+ prevents regular apps from fully hiding their own icon.
+Use "Icon style" to switch to the low-profile "Usage Sync" icon.
+To hide it completely, use your launcher's Hide Apps setting or Private Space.
+
+
+FILES
+Send.java          Usage math, PNG rendering, and Kustom broadcast.
+IconProvider.java  Serves PNGs read-only.
+Main.java          Main screen.
+GuideDialog.java   3-tab guide, tap-to-copy formulas, and source.
+RestrictedGuide    Visual guide for Restricted settings.
+IconTile.java      Quick Settings tile.
+L.java             40 languages (English default).
+gonder.p12         Signing key (keep it so updates install over).
